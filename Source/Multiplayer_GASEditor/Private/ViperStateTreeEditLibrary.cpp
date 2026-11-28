@@ -18,6 +18,8 @@
 #include "StateTreeState.h"
 #include "StateTreeTypes.h"
 #include "UObject/UObjectGlobals.h"
+#include "FileHelpers.h"
+#include "UObject/Package.h"
 
 #define LOCTEXT_NAMESPACE "ViperStateTreeEditLibrary"
 
@@ -813,6 +815,325 @@ FString UViperStateTreeEditLibrary::AddFloatTransitionCondition(UStateTree* Stat
 
 	return FString::Printf(TEXT("%s: Transition[%d] Condition[%d] %s %s %g; %s"), *StatePath, TransitionIndex,
 		Transition.Conditions.Num() - 1, *EvaluatorProperty, *Operator, Value, *BindReport);
+}
+
+namespace ViperStateTreeEdit
+{
+	/** Sets one property of a node's instance data from text. Empty on success, else the problem. */
+	static FString SetNodeValue(FStateTreeEditorNode& Node, const FString& PropertyName, const FString& ValueText,
+		FString& OutBefore, FString& OutAfter)
+	{
+		FStateTreeDataView Instance = Node.GetInstance();
+		const UStruct* Struct = Instance.GetStruct();
+		void* Memory = Instance.GetMutableMemory();
+		const FProperty* Property = Struct ? Struct->FindPropertyByName(FName(*PropertyName)) : nullptr;
+		if (!Property || !Memory)
+		{
+			return FString::Printf(TEXT("no property '%s'"), *PropertyName);
+		}
+		if (Node.InstanceObject)
+		{
+			Node.InstanceObject->Modify();
+		}
+		void* ValuePtr = Property->ContainerPtrToValuePtr<void>(Memory);
+		Property->ExportTextItem_Direct(OutBefore, ValuePtr, nullptr, nullptr, PPF_None);
+		if (!Property->ImportText_Direct(*ValueText, ValuePtr, nullptr, PPF_None))
+		{
+			return FString::Printf(TEXT("'%s' is not a valid value for %s"), *ValueText, *PropertyName);
+		}
+		Property->ExportTextItem_Direct(OutAfter, ValuePtr, nullptr, nullptr, PPF_None);
+		return FString();
+	}
+
+	/** A JSON value as the text ImportText expects: bools as True/False, numbers plain. */
+	static FString JsonValueText(const TSharedPtr<FJsonValue>& Value)
+	{
+		if (!Value.IsValid())
+		{
+			return FString();
+		}
+		switch (Value->Type)
+		{
+		case EJson::Boolean: return Value->AsBool() ? TEXT("True") : TEXT("False");
+		case EJson::Number:  return FString::SanitizeFloat(Value->AsNumber());
+		default:             return Value->AsString();
+		}
+	}
+}
+
+FString UViperStateTreeEditLibrary::ApplyCompanionConfig(UStateTree* StateTree, const FString& ConfigJson)
+{
+	using namespace ViperStateTreeEdit;
+
+	FString Err;
+	UStateTreeEditorData* EditorData = GetEditorData(StateTree, Err);
+	if (!EditorData)
+	{
+		return Err;
+	}
+
+	TSharedPtr<FJsonObject> Root;
+	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(ConfigJson);
+	if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
+	{
+		return ReportError(TEXT("the configuration is not valid JSON."));
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("ApplyCompanionConfig", "Viper: Apply Companion Configuration"));
+	EditorData->Modify();
+
+	TArray<FString> Lines;
+	int32 Changed = 0;
+	int32 Errors = 0;
+	auto Note = [&Lines, &Changed, &Errors](const FString& Line, const bool bError)
+	{
+		Lines.Add(bError ? ReportError(Line) : Line);
+		if (bError)
+		{
+			++Errors;
+		}
+		else
+		{
+			++Changed;
+		}
+	};
+
+	// States on and off.
+	const TSharedPtr<FJsonObject>* States = nullptr;
+	if (Root->TryGetObjectField(TEXT("states"), States))
+	{
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : (*States)->Values)
+		{
+			UStateTreeState* State = FindState(EditorData, Pair.Key);
+			if (!State)
+			{
+				Note(FString::Printf(TEXT("no state at '%s'"), *Pair.Key), true);
+				continue;
+			}
+			const bool bEnabled = Pair.Value.IsValid() && Pair.Value->AsBool();
+			if (State->bEnabled != bEnabled)
+			{
+				State->Modify();
+				State->bEnabled = bEnabled;
+				Note(FString::Printf(TEXT("%s %s"), *Pair.Key, bEnabled ? TEXT("enabled") : TEXT("disabled")), false);
+			}
+		}
+	}
+
+	// Task properties, the task found by name inside its state.
+	const TArray<TSharedPtr<FJsonValue>>* Tasks = nullptr;
+	if (Root->TryGetArrayField(TEXT("tasks"), Tasks))
+	{
+		for (const TSharedPtr<FJsonValue>& Entry : *Tasks)
+		{
+			const TSharedPtr<FJsonObject> Item = Entry.IsValid() ? Entry->AsObject() : nullptr;
+			if (!Item.IsValid())
+			{
+				continue;
+			}
+			const FString StatePath = Item->GetStringField(TEXT("state"));
+			const FString TaskName = Item->GetStringField(TEXT("task"));
+			UStateTreeState* State = FindState(EditorData, StatePath);
+			if (!State)
+			{
+				Note(FString::Printf(TEXT("no state at '%s'"), *StatePath), true);
+				continue;
+			}
+			FStateTreeEditorNode* Task = State->Tasks.FindByPredicate([&TaskName](const FStateTreeEditorNode& Node)
+			{
+				return Node.GetName().ToString().Equals(TaskName, ESearchCase::IgnoreCase);
+			});
+			if (!Task)
+			{
+				Note(FString::Printf(TEXT("%s has no task '%s'"), *StatePath, *TaskName), true);
+				continue;
+			}
+			const TSharedPtr<FJsonObject>* Props = nullptr;
+			if (!Item->TryGetObjectField(TEXT("props"), Props))
+			{
+				continue;
+			}
+			State->Modify();
+			for (const TPair<FString, TSharedPtr<FJsonValue>>& Prop : (*Props)->Values)
+			{
+				FString Before, After;
+				const FString Problem = SetNodeValue(*Task, Prop.Key, JsonValueText(Prop.Value), Before, After);
+				if (!Problem.IsEmpty())
+				{
+					Note(FString::Printf(TEXT("%s / %s: %s"), *StatePath, *TaskName, *Problem), true);
+				}
+				else if (Before != After)
+				{
+					Note(FString::Printf(TEXT("%s / %s.%s: %s -> %s"), *StatePath, *TaskName, *Prop.Key, *Before, *After), false);
+				}
+			}
+		}
+	}
+
+	// The global evaluator.
+	const TSharedPtr<FJsonObject>* Evaluator = nullptr;
+	if (Root->TryGetObjectField(TEXT("evaluator"), Evaluator) && EditorData->Evaluators.Num() > 0)
+	{
+		FStateTreeEditorNode& Node = EditorData->Evaluators[0];
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& Prop : (*Evaluator)->Values)
+		{
+			FString Before, After;
+			const FString Problem = SetNodeValue(Node, Prop.Key, JsonValueText(Prop.Value), Before, After);
+			if (!Problem.IsEmpty())
+			{
+				Note(FString::Printf(TEXT("evaluator: %s"), *Problem), true);
+			}
+			else if (Before != After)
+			{
+				Note(FString::Printf(TEXT("evaluator.%s: %s -> %s"), *Prop.Key, *Before, *After), false);
+			}
+		}
+	}
+
+	MarkDirty(StateTree);
+	FString Compile = CompileStateTree(StateTree);
+	int32 NewLine = INDEX_NONE;
+	if (Compile.FindChar(TEXT('\n'), NewLine))
+	{
+		Compile.LeftInline(NewLine);
+	}
+	Lines.Insert(FString::Printf(TEXT("%d changed, %d errors; %s"), Changed, Errors, *Compile), 0);
+	return FString::Join(Lines, TEXT("\n"));
+}
+
+FString UViperStateTreeEditLibrary::PushCompanionConfig(const FString& ConfigJson)
+{
+	UStateTree* StateTree = LoadObject<UStateTree>(nullptr, TEXT("/Game/AI/ST_Companion.ST_Companion"));
+	if (!StateTree)
+	{
+		return TEXT("ERROR: /Game/AI/ST_Companion did not load.");
+	}
+	FString Report = ApplyCompanionConfig(StateTree, ConfigJson);
+	if (Report.StartsWith(TEXT("ERROR")))
+	{
+		return Report;
+	}
+	const bool bSaved = UEditorLoadingAndSavingUtils::SavePackages({ StateTree->GetOutermost() }, false);
+	Report += bSaved ? TEXT("\nsaved /Game/AI/ST_Companion")
+		: TEXT("\nERROR: could not save /Game/AI/ST_Companion (is a game running and holding it?)");
+	UE_LOG(LogTemp, Log, TEXT("PushCompanionConfig:\n%s"), *Report);
+	return Report;
+}
+
+FString UViperStateTreeEditLibrary::RemoveTask(UStateTree* StateTree, const FString& StatePath, const int32 TaskIndex)
+{
+	using namespace ViperStateTreeEdit;
+
+	FString Err;
+	UStateTreeEditorData* EditorData = GetEditorData(StateTree, Err);
+	if (!EditorData)
+	{
+		return Err;
+	}
+	UStateTreeState* State = FindState(EditorData, StatePath);
+	if (!State)
+	{
+		return ReportError(FString::Printf(TEXT("no state at '%s'."), *StatePath));
+	}
+	if (!State->Tasks.IsValidIndex(TaskIndex))
+	{
+		return ReportError(FString::Printf(TEXT("%s has no Task[%d] (it has %d)."), *StatePath, TaskIndex, State->Tasks.Num()));
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("RemoveTask", "Viper: Remove StateTree Task"));
+	EditorData->Modify();
+	State->Modify();
+
+	const FStateTreeEditorNode& Task = State->Tasks[TaskIndex];
+	const FString Name = Task.GetName().ToString();
+	FPropertyBindingPath AllOfIt;
+	AllOfIt.SetStructID(Task.ID);
+	EditorData->RemovePropertyBinding(AllOfIt);
+	State->Tasks.RemoveAt(TaskIndex);
+	MarkDirty(StateTree);
+
+	return FString::Printf(TEXT("%s: removed Task[%d] %s"), *StatePath, TaskIndex, *Name);
+}
+
+FString UViperStateTreeEditLibrary::SetStateEnabled(UStateTree* StateTree, const FString& StatePath, const bool bEnabled)
+{
+	using namespace ViperStateTreeEdit;
+
+	FString Err;
+	UStateTreeEditorData* EditorData = GetEditorData(StateTree, Err);
+	if (!EditorData)
+	{
+		return Err;
+	}
+	UStateTreeState* State = FindState(EditorData, StatePath);
+	if (!State)
+	{
+		return ReportError(FString::Printf(TEXT("no state at '%s'."), *StatePath));
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("SetStateEnabled", "Viper: Enable/Disable State"));
+	State->Modify();
+	State->bEnabled = bEnabled;
+	MarkDirty(StateTree);
+	return FString::Printf(TEXT("%s %s"), *StatePath, bEnabled ? TEXT("enabled") : TEXT("disabled"));
+}
+
+FString UViperStateTreeEditLibrary::SetNodeProperty(UStateTree* StateTree, const FString& StatePath,
+	const FString& NodeKind, const int32 NodeIndex, const FString& PropertyName, const FString& ValueText)
+{
+	using namespace ViperStateTreeEdit;
+
+	FString Err;
+	UStateTreeEditorData* EditorData = GetEditorData(StateTree, Err);
+	if (!EditorData)
+	{
+		return Err;
+	}
+	UStateTreeState* State = FindState(EditorData, StatePath);
+	if (!State)
+	{
+		return ReportError(FString::Printf(TEXT("no state at '%s'."), *StatePath));
+	}
+	TArray<FStateTreeEditorNode>* Nodes = GetNodeList(State, NodeKind);
+	if (!Nodes)
+	{
+		return ReportError(FString::Printf(TEXT("NodeKind must be 'Condition', 'Task' or 'Transition[N]', not '%s'."), *NodeKind));
+	}
+	if (!Nodes->IsValidIndex(NodeIndex))
+	{
+		return ReportError(FString::Printf(TEXT("%s has no %s[%d] (it has %d)."), *StatePath, *NodeKind, NodeIndex, Nodes->Num()));
+	}
+
+	FStateTreeEditorNode& Node = (*Nodes)[NodeIndex];
+	FStateTreeDataView Instance = Node.GetInstance();
+	const UStruct* Struct = Instance.GetStruct();
+	void* Memory = Instance.GetMutableMemory();
+	const FProperty* Property = Struct ? Struct->FindPropertyByName(FName(*PropertyName)) : nullptr;
+	if (!Property || !Memory)
+	{
+		return ReportError(FString::Printf(TEXT("%s %s[%d] has no property '%s'."), *StatePath, *NodeKind, NodeIndex, *PropertyName));
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("SetNodeProperty", "Viper: Set StateTree Node Property"));
+	EditorData->Modify();
+	State->Modify();
+	if (Node.InstanceObject)
+	{
+		Node.InstanceObject->Modify();
+	}
+
+	void* ValuePtr = Property->ContainerPtrToValuePtr<void>(Memory);
+	FString Before;
+	Property->ExportTextItem_Direct(Before, ValuePtr, nullptr, nullptr, PPF_None);
+	if (!Property->ImportText_Direct(*ValueText, ValuePtr, nullptr, PPF_None))
+	{
+		return ReportError(FString::Printf(TEXT("'%s' is not a valid value for %s."), *ValueText, *PropertyName));
+	}
+	FString After;
+	Property->ExportTextItem_Direct(After, ValuePtr, nullptr, nullptr, PPF_None);
+	MarkDirty(StateTree);
+
+	return FString::Printf(TEXT("%s %s[%d].%s: %s -> %s"), *StatePath, *NodeKind, NodeIndex, *PropertyName, *Before, *After);
 }
 
 FString UViperStateTreeEditLibrary::CompileStateTree(UStateTree* StateTree)

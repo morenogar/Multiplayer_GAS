@@ -1,0 +1,15 @@
+Viper.Companion.Debug 1
+Viper.Companion.DebugInterval 1.0
+ViperPlayAs ai
+ViperAfter 55 ViperPilotWander|2500
+ViperAfter 65 ViperPilotWander|2500
+ViperAfter 72 ViperPilotSpeed|150
+ViperAfter 73 ViperPilotWander|2500
+ViperAfter 85 ViperPilotWander|2500
+ViperAfter 97 ViperPilotSpeed|450
+ViperAfter 98 ViperPilotWander|3000
+ViperAfter 106 ViperPilotWander|3000
+ViperAfter 114 ViperPilotSpeed|300
+ViperAfter 115 ViperPilotWander|2500
+ViperAfter 125 ViperPilotWander|2500
+ViperAfter 135 ViperPilotWander|2500

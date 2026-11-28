@@ -298,6 +298,20 @@ table.cmp td.n { font-family: var(--font-data); font-variant-numeric: tabular-nu
     </div>
   </div>
 
+  <h2>AI features</h2>
+  <p class="note">Switch each behaviour on or off in the first group below; the simulation follows at
+    once. <b>Push to Unreal</b> writes the choice into <code>ST_Companion</code> (states on/off, task
+    and evaluator values), saves it, and pushes the live values too. Needs the editor open with
+    Remote Control (<code>WebControl.StartServer</code>), and this page opened from disk.</p>
+  <div class="card">
+    <div class="row">
+      <button id="featurepush">Push to Unreal</button>
+      <button id="featurecopy">Copy config</button>
+      <span class="status" id="featurestatus">Not pushed yet.</span>
+    </div>
+    <pre id="featurereport" class="note" style="white-space:pre-wrap;max-height:180px;overflow:auto;margin-top:8px"></pre>
+  </div>
+
   <h2>Every value, and what it does</h2>
   <p class="note">Hover a name to see what it is for. These are the property names the engine
     uses, so a value you like here is a value you can paste into the editor.</p>
@@ -382,6 +396,64 @@ table.cmp td.n { font-family: var(--font-data); font-variant-numeric: tabular-nu
    Leader task, so what is tuned here can be typed into the game unchanged.
    =========================================================================== */
 const GROUPS = [
+  // The designer's switchboard. Every item here is a whole behaviour on or off (or the size of the
+  // investigating area); Push to Unreal turns them into the matching StateTree changes, so what is
+  // chosen here is what the game does. tree:true keeps them out of ViperTune; feature:true marks
+  // them for the switchboard code below.
+  { name: "AI features - switch on and off, then Push to Unreal", open: true, items: [
+    { k:"fEyeContact", t:"Looks back at you when you look at her", b:true, v:true, tree:true, feature:true,
+      h:"EyeContact state. You look at her and stand still: she stops and looks back. Off: she ignores your gaze." },
+    { k:"fBreakEyeContact", t:"...and looks away now and then, not a stare", b:true, v:true, tree:true, feature:true,
+      h:"bBreakEyeContact on the Look At tasks: eye contact held 1.2-3.5 s, then a short glance away." },
+    { k:"fComeOver", t:"Comes over if you keep looking at her", b:true, v:true, tree:true, feature:true,
+      h:"ComeOver state. Looking at her for a few seconds from afar brings her over, walking." },
+    { k:"fShareAttention", t:"Looks at what you are looking at", b:true, v:true, tree:true, feature:true,
+      h:"ShareAttention state. You study a clue for a moment: she stops and looks at it too." },
+    { k:"fShareJoin", t:"...and comes to your side to look at it with you", b:true, v:true, tree:true, feature:true,
+      h:"bJoinLeaderToLook on ShareAttention's Follow Leader (with bComeToRest off). Only for things, never a wall: shared attention itself only starts on something you can interact with. Close by and able to see it already, she stays and only turns." },
+    { k:"fRoam", t:"Investigates by herself when you stop", b:true, v:true, tree:true, feature:true,
+      h:"RoamArea state. After you stay put a while she goes over to the things near you she has not looked at yet, one at a time, and comes back to you when there is nothing new." },
+    { k:"RoamAreaSize", t:"...in an area that is", choices:[[400, "Small (4 m)"], [600, "Medium (6 m)"], [1000, "Large (10 m)"], [1500, "Very large (15 m)"]], v:600, tree:true, feature:true,
+      h:"How far round the spot where you stopped she looks for things (FindSearchRadius, and RoamArea's Wander radius). The area counts as left 1.5 m beyond it." },
+    { k:"fRoamInView", t:"...only things you could see from where you stand, and where you can see her", b:true, v:true, tree:true, feature:true,
+      h:"bOnlyFindsInLeaderView on the evaluator and bOnlyInLeaderView on RoamArea's Wander: a thing counts only if it is inside your view (the angle below, measured from where your camera points) with nothing in between, and the spot she would stand at has to be in view too. Turn round and the things behind you become the ones she can go to." },
+    { k:"RoamViewHalfAngle", t:"...your view counts as", min:20, max:180, step:5, v:180, u:"° each side", tree:true,
+      h:"LeaderViewHalfAngle. 45 is a 90-degree camera; a little more counts the corner of your eye." },
+    { k:"StandViewHalfAngle", t:"Wherever she goes, you can see her by turning: within", min:15, max:180, step:5, v:180, u:"° each side", tree:true,
+      h:"StandViewHalfAngle (investigating) and JoinViewHalfAngle (coming to look with you): the spot she walks to needs a clear way from where you stand to her, 35 cm either side (not one thin ray) - stand still, turn round, and you see her. 180 is all round: behind you is fine. Lower it to keep her on your screen. If the spot next to a find fails, she tries round the find; coming to look with you she tries beside you first, then further forward." },
+    { k:"fRoamLeaveEarly", t:"...and drops it as soon as you walk off", b:true, v:true, tree:true, feature:true,
+      h:"LeaveAreaConfirmTime on the evaluator. Off: she keeps at it until you have crossed the whole area." },
+    { k:"fGazeLead", t:"...pointing out what she finds with her eyes", b:true, v:true, tree:true, feature:true,
+      h:"bGazeLeadOnFinds on RoamArea's Wander: looks at the find, at you, at the find." },
+    { k:"fRoamStepAside", t:"...and gets out of your way while she is at it", b:true, v:true, tree:true, feature:true,
+      h:"StepAsideDistance on RoamArea's Wander." },
+    { k:"fWanderOff", t:"Wanders off on her own (the old patrol)", b:true, v:false, tree:true, feature:true,
+      h:"WanderOff state: a few seconds after you stop she walks to random spots round her own feet, up to 14 m from you. Off by default: it read as a guard on patrol." },
+    { k:"fIdleBreak", t:"Pauses to look about", b:true, v:true, tree:true, feature:true,
+      h:"IdleBreak state: now and then she stands and lets her eyes wander." },
+    { k:"fStayWhereSheIs", t:"Stays where she is when she is fine there", b:true, v:true, tree:true, feature:true,
+      h:"StayWhereSheIsDistance: after looking at something or a pause, if she is near you, in sight and out of your way, she stays rather than walking back to her old spot." },
+    { k:"fReaction", t:"Takes a moment to react when you set off", b:true, v:true, tree:true, feature:true,
+      h:"ReactionTimeMean: about a third of a second, like a person. Off: she moves the instant you do." },
+    { k:"fStepAside", t:"Steps aside when you walk at her", b:true, v:true, tree:true, feature:true,
+      h:"StepAsideDistance on Follow Leader." },
+    { k:"fNotInPath", t:"Never stands in your way or in a doorway", b:true, v:true, tree:true, feature:true,
+      h:"LeaderPathConeLength and MinStandWidth on Follow Leader." },
+    { k:"fSideBySide", t:"Walks beside you when you stroll in the open", b:true, v:true, tree:true, feature:true,
+      h:"SideBySideMaxLeaderSpeed: beside you below a stroll, single file in corridors. Off: always the ordinary formation." },
+    { k:"fStrollCatchUp", t:"Does not run to catch up a stroller", b:true, v:true, tree:true, feature:true,
+      h:"StrollCatchUpFactor: while you stroll she catches up at a brisk walk, not a run." },
+    { k:"fWalkingGaze", t:"Natural gaze while walking", b:true, v:true, tree:true, feature:true,
+      h:"bWalkingGaze on WalkWithYou's Follow Leader: mostly looking ahead, glancing at you now and then. Off: her head just follows her body." },
+    { k:"fPassingGlance", t:"...glances at things she passes", b:true, v:true, tree:true, feature:true,
+      h:"PassingGlanceDistance." },
+    { k:"fSearchGlance", t:"...looks for you when she loses sight of you", b:true, v:true, tree:true, feature:true,
+      h:"SearchAfterLostSight, and a look at you when she finds you again." },
+    { k:"fCornerLook", t:"...looks into corners before turning", b:true, v:true, tree:true, feature:true,
+      h:"CornerLookDistance." },
+    { k:"fApproachGlance", t:"...looks at you when you walk towards her", b:true, v:true, tree:true, feature:true,
+      h:"ApproachGlanceDistance." },
+  ]},
   { name: "Formation", open: true, items: [
     { k:"FormationDistance", t:"Formation distance", min:80, max:500, step:5, v:280, u:"cm",
       h:"How far behind the leader the slot sits." },
@@ -397,6 +469,18 @@ const GROUPS = [
       h:"Seconds of your velocity added to the slot, so it cuts the corner instead of tracing your path." },
     { k:"bHoldBearingWhileLeaderStands", t:"Hold bearing while you stand still", b:true, v:true,
       h:"Off, the slot keeps hanging off your facing, so turning on the spot drags it round you in a circle and it walks that circle." },
+    { k:"bWalkingGaze", t:"Walking with you, her head is her own", b:true, v:true, tree:true,
+      h:"bWalkingGaze on WalkWithYou's Follow Leader. Mostly looking where she is going, with glances: at you now and then, into corners before she turns, at things she passes, after you when she loses sight of you. Off: the old Look At, holding you the whole walk." },
+    { k:"CheckInWalkMin", t:"...glances at you every", min:1, max:30, step:0.5, v:6, u:"s", tree:true },
+    { k:"CheckInWalkMax", t:"...to", min:1, max:40, step:0.5, v:14, u:"s", tree:true },
+    { k:"CheckInStandMin", t:"...standing, every", min:0.5, max:20, step:0.5, v:3, u:"s", tree:true },
+    { k:"CheckInStandMax", t:"...to", min:0.5, max:30, step:0.5, v:7, u:"s", tree:true },
+    { k:"PassingGlanceDistance", t:"...looks at things she passes within", min:0, max:1200, step:25, v:450, u:"cm", tree:true },
+    { k:"SearchAfterLostSight", t:"...looks for you after losing sight for", min:0, max:5, step:0.1, v:0.8, u:"s", tree:true },
+    { k:"ApproachGlanceDistance", t:"...looks at you walking at her from", min:0, max:1500, step:25, v:700, u:"cm", tree:true },
+    { k:"CornerLookDistance", t:"...looks into a corner from", min:0, max:800, step:25, v:300, u:"cm", tree:true },
+    { k:"StayWhereSheIsDistance", t:"Coming back, stays where she is within", min:0, max:800, step:10, v:450, u:"cm",
+      h:"After looking at something or a pause, with you standing: if she is this close, in sight and out of your way, where she is becomes her spot instead of walking back to the old one. 0 = always walk back." },
     { k:"SettlePlantDelay", t:"Picks a place to stand after", min:0, max:10, step:0.5, v:2.5, u:"s",
       h:"How long you have to have been in one place before she chooses somewhere to stand rather than just stopping. Without it every two-second pause on a walk has her reposition, which reads as fidgeting." },
     { k:"SettleBearingSpread", t:"Plants herself up to", min:0, max:150, step:5, v:105, u:"deg off behind",
@@ -476,8 +560,8 @@ const GROUPS = [
       h:"Off, the default: she is somewhere in the maze and you have to find her and recruit her, which is the thing actually worth testing. On, she begins beside you already recruited, for testing what happens after that." },
   ]},
   { name: "Investigating", open: true, items: [
-    { k:"RoamRadius", t:"Roaming area", min:0, max:2000, step:50, v:750, u:"cm",
-      h:"The second, wider circle, centred where you stopped. While you are not looking at her and you stay inside it, she is free to move about in it as she likes. 0 switches roaming off." },
+    { k:"RoamRadius", t:"Roaming area", min:0, max:2000, step:50, v:600, u:"cm",
+      h:"The second, wider circle, centred where you stopped. While you are not looking at her and you stay inside it, she goes over to the things in it she has not looked at yet (FindSearchRadius on the evaluator, MaxLeashFromLeader on RoamArea's Wander). With nothing new in it she stays with you. 0 switches roaming off." },
     { k:"RoamLoiterRadius", t:"Staying put means within", min:50, max:1200, step:25, v:400, u:"cm",
       h:"Standing dead still was too strict a test: pacing about one room is still staying put. You count as staying put while you are no further than this from where you were when the clock started. Walking somewhere crosses it at once, so a journey never reads as loitering." },
     { k:"RoamIdleTime", t:"Starts investigating after", min:0, max:30, step:0.5, v:8, u:"s",
@@ -494,8 +578,12 @@ const GROUPS = [
       h:"How far from a thing she stands to look at it. Walking onto it is not looking at it." },
     { k:"RoamSpeed", t:"Investigating pace", min:60, max:400, step:10, v:170, u:"cm/s",
       h:"A stroll. She is curious, not in a hurry." },
-    { k:"RoamDwellTime", t:"Looks at what she found for", min:0, max:8, step:0.5, v:2.5, u:"s",
+    { k:"RoamDwellTime", t:"Looks at what she found for", min:0, max:8, step:0.5, v:3, u:"s",
       h:"Walking somewhere and turning straight back is an errand; stopping to look is curiosity." },
+    { k:"RoamDwellTimeMax", t:"...up to", min:0, max:12, step:0.5, v:6, u:"s", tree:true,
+      h:"DwellTimeMax on RoamArea's Wander: each stand lasts a random time between the two. The same length every time is a metronome." },
+    { k:"ExaminedMemoryTime", t:"Remembers what she has looked at for", min:0, max:600, step:10, v:120, u:"s", tree:true,
+      h:"ExaminedMemoryTime on the companion's AI controller. She does not go back to something she has looked at within this long: going round the same few things is what read as a patrol." },
     { k:"RoamMinStep", t:"Each move at least", min:50, max:800, step:25, v:250, u:"cm",
       h:"Rejects points right under her feet, or she shuffles on the spot." },
   ]},
@@ -548,7 +636,7 @@ const GROUPS = [
     { k:"IdleBreakMax", t:"...to", min:0.5, max:15, step:0.5, v:7, u:"s", tree:true,
       h:"Upper end of the break's length." },
     { k:"WanderOffAfter", t:"Wanders off after", min:0, max:30, step:0.5, v:6, u:"s", tree:true,
-      h:"WanderOff state: you are stopped and it has been this long since her last break or walk. 0 off." },
+      h:"WanderOff state: you are stopped and it has been this long since her last break or walk. 0 off - and off in the game too: the state is disabled in ST_Companion, because walking to random ground round her own feet is what read as a patrol." },
     { k:"WanderOffChance", t:"...if the dice say under", min:0, max:1, step:0.05, v:0.6, u:"", tree:true,
       h:"A random value rerolled every 2 s has to be under this, so she does not always do it." },
     { k:"WanderOffRadius", t:"Wanders within", min:100, max:2000, step:50, v:700, u:"cm", tree:true,
@@ -1185,16 +1273,34 @@ function pickRoamPoint(centre = leader.anchor, radius = P.RoamRadius, leash = In
     && !(avoidPath && inLeaderPathCone(heading, p, P.LeaderPathConeAngle, P.RoamAvoidPathLength));
   if (radius > 0) {
     const finds = PROPS
-      .filter(o => dist(o, centre) <= radius && o !== comp.lastProp && inLeash(o))
+      .filter(o => dist(o, centre) <= radius && !examinedRecently(o) && inLeash(o))
       .sort((a, b) => dist(a, comp.p) - dist(b, comp.p));   // nearest first: work the room
     for (const o of finds) {
       const away = dist(comp.p, o) > 1e-6 ? norm(sub(comp.p, o)) : V(1, 0);
-      const p = add(o, mul(away, P.RoamStandOff));
-      if (!placeOk(p)) continue;
-      if (dist(p, comp.p) < P.RoamMinStep && finds.length > 1) continue;
+      if (centre === leader.anchor && !leaderSees(o)) continue;   // bOnlyInLeaderView: the find itself
+      // Round the find, her side first, until a spot she can stand at is on your screen.
+      let p = null;
+      for (const turn of [0, 45, -45, 90, -90, 135, -135, 180]) {
+        const q = add(o, mul(rot(away, turn), P.RoamStandOff));
+        if (!placeOk(q)) continue;
+        if (centre === leader.anchor && P.fRoamInView && !leaderSeesHer(q)) continue;
+        p = q; break;
+      }
+      if (!p) continue;
+      if (centre !== leader.anchor && dist(p, comp.p) < P.RoamMinStep && finds.length > 1) continue;
       comp.lastProp = o;
       return { p, face: yawOf(sub(o, p)), prop: o };   // prop: the FIND case, for gaze-leading
     }
+  }
+
+  // RoamArea is bFindsOnly: nothing new it can walk to and it fails rather than walk to bare ground -
+  // and what is left counts as looked at (she can see it from here), or the tree loops on it.
+  if (centre === leader.anchor) {
+    comp.roamBlockedUntil = simTime + 1.5;   // not again straight away
+    if (len(leader.v) <= 20) {               // seen from here only with you standing
+      for (const o of PROPS) if (dist(o, centre) <= radius && !examinedRecently(o) && leaderSees(o)) comp.examined.set(o, simTime);
+    }
+    return null;
   }
 
   // Nothing to examine. Forgetting the last find means the next look at this area starts from the
@@ -1216,6 +1322,107 @@ function pickRoamPoint(centre = leader.anchor, radius = P.RoamRadius, leash = In
     if (!best || open.reach > best.open.reach) best = { p, open };
   }
   return best ? { p: best.p, face: best.open.yaw } : null;
+}
+
+/**
+ * Follow Leader's walking gaze (bWalkingGaze): what her head does in WalkWithYou. Highest first:
+ * after you when she has lost sight of you, you walking at her, you back in sight, something she
+ * passes, a glance at you, the corner ahead. Glances run their course; the rest last as long as
+ * their reason. Sets comp.head = { kind, target (a point) }.
+ */
+const HEAD_RANK = { ahead: 0, corner: 1, "check-in": 2, passing: 3, approach: 4, "found again": 5, search: 6 };
+function updateWalkingGaze(dt) {
+  const h = comp.head;
+  const log = k => { comp.headLog[k] = (comp.headLog[k] || 0) + 1; };
+  const leaderSpeed = len(leader.v), herSpeed = len(comp.v);
+  const standing = leaderSpeed <= P.KeepWalkingLeaderSpeed && herSpeed < 40;
+  const gap = dist(comp.p, leader.p);
+
+  const was = comp.inSight;
+  comp.inSight = sightClear(comp.p, leader.p);
+  if (comp.inSight) {
+    if (!was && P.SearchAfterLostSight > 0 && comp.lostSight >= P.SearchAfterLostSight) {
+      h.kind = "found again"; h.left = 0.8; h.ref = "leader"; log("found again");
+    }
+    comp.lostSight = 0; comp.lastSeen = V(leader.p.x, leader.p.y);
+  } else {
+    comp.lostSight += dt;
+  }
+
+  h.left -= dt; comp.checkInLeft -= dt;
+  let want = h.left > 0 ? h.kind : "ahead";
+  if (P.SearchAfterLostSight > 0 && comp.lostSight >= P.SearchAfterLostSight) {
+    if (want !== "search") log("search");
+    want = "search"; h.ref = comp.lastSeen; h.left = 0.25;
+  } else if (HEAD_RANK[want] < HEAD_RANK.approach && P.ApproachGlanceDistance > 0 && leaderSpeed > 60
+             && gap <= P.ApproachGlanceDistance && comp.inSight
+             && inLeaderPathCone(norm(leader.v), comp.p, P.LeaderPathConeAngle, P.ApproachGlanceDistance)) {
+    if (want !== "approach") log("approach");
+    want = "approach"; h.ref = "leader"; h.left = 0.6;
+  }
+  if (HEAD_RANK[want] < HEAD_RANK.passing && herSpeed > 60 && P.PassingGlanceDistance > 0) {
+    const heading = norm(comp.v);
+    for (const o of PROPS) {
+      if (dist(o, comp.p) > P.PassingGlanceDistance || examinedRecently(o)) continue;
+      const t = comp.noticed.get(o);
+      if (t !== undefined && simTime - t <= 90) continue;
+      const to = norm(sub(o, comp.p));
+      const off = Math.acos(clamp(to.x * heading.x + to.y * heading.y, -1, 1)) * 180 / Math.PI;
+      if (off > 100 || !sightClear(comp.p, o)) continue;
+      comp.noticed.set(o, simTime);
+      want = "passing"; h.ref = o; h.left = lerp(0.8, 1.4, Math.random()); log("passing");
+      break;
+    }
+  }
+  if (HEAD_RANK[want] < HEAD_RANK["check-in"] && comp.checkInLeft <= 0) {
+    comp.checkInLeft = standing ? lerp(P.CheckInStandMin, P.CheckInStandMax, Math.random())
+                                : lerp(P.CheckInWalkMin, P.CheckInWalkMax, Math.random());
+    const off = Math.abs(angleDelta(comp.yaw, yawOf(sub(leader.p, comp.p))));
+    if (comp.inSight && gap < 1200 && off <= 140) {
+      want = "check-in"; h.ref = "leader"; h.left = standing ? lerp(1.2, 2.5, Math.random()) : lerp(0.5, 0.9, Math.random());
+      log("check-in");
+    }
+  }
+  if (HEAD_RANK[want] < HEAD_RANK.corner && P.CornerLookDistance > 0 && comp.path && comp.path.legs.length) {
+    const legs = comp.path.legs, i = comp.path.at;
+    if (i + 1 < legs.length && dist(comp.p, legs[i]) <= P.CornerLookDistance) {
+      const a = norm(sub(legs[i], comp.p)), b = norm(sub(legs[i + 1], legs[i]));
+      const turn = Math.acos(clamp(a.x * b.x + a.y * b.y, -1, 1)) * 180 / Math.PI;
+      if (turn >= 30) {
+        if (want !== "corner") log("corner");
+        want = "corner"; h.ref = add(legs[i], mul(b, Math.min(250, dist(legs[i], legs[i + 1])))); h.left = 0.2;
+      }
+    }
+  }
+  h.kind = want;
+  h.target = want === "ahead" ? null : (h.ref === "leader" ? V(leader.p.x, leader.p.y) : h.ref);
+}
+
+/** WasExaminedRecently on the controller: looked at within ExaminedMemoryTime. */
+function examinedRecently(o) {
+  const t = comp.examined ? comp.examined.get(o) : undefined;
+  return t !== undefined && simTime - t <= P.ExaminedMemoryTime;
+}
+
+/** LeaderCanSee: inside your view (flat angle from where you look) and nothing in the way. */
+function leaderSees(pt) {
+  if (!P.fRoamInView) return true;
+  const off = Math.abs(angleDelta(leader.lookYaw, yawOf(sub(pt, leader.p))));
+  return off <= P.RoamViewHalfAngle && sightClear(leader.p, pt);
+}
+
+/** LeaderCanSeeStanding: on your screen (StandViewHalfAngle) and a clear way 35 cm either side of the line to her. */
+function leaderSeesHer(pt) {
+  const off = Math.abs(angleDelta(leader.lookYaw, yawOf(sub(pt, leader.p))));
+  if (off > P.StandViewHalfAngle) return false;
+  const d = norm(sub(pt, leader.p)), across = V(-d.y * 35, d.x * 35);
+  return sightClear(leader.p, pt) && sightClear(leader.p, add(pt, across)) && sightClear(leader.p, sub(pt, across));
+}
+
+/** NumThingsToExamine on the evaluator: things round the anchor she has not looked at recently, and you can see. */
+function thingsToExamine() {
+  if (P.RoamRadius <= 0 || simTime < (comp.roamBlockedUntil || 0)) return 0;   // BlockInvestigating
+  return PROPS.filter(o => dist(o, leader.anchor) <= P.RoamRadius && !examinedRecently(o) && leaderSees(o)).length;
 }
 
 /**
@@ -1657,6 +1864,10 @@ function resetSim(keepTrace) {
   comp.reacting = false; comp.reactLeft = 0; comp.reactLog = [];
   comp.asideLeft = 0; comp.asideGoal = null; comp.stepAsides = 0;
   comp.roamAsideLeft = 0; comp.roamAsideGoal = null; comp.leavingTime = 0; comp.leftAreas = 0;
+  comp.examined = new Map(); comp.toExamine = 0;
+  comp.head = { kind: "ahead", left: 0, target: null, ref: null };
+  comp.checkInLeft = lerp(1.5, 4, Math.random()); comp.lostSight = 0; comp.lastSeen = V(leader.p.x, leader.p.y);
+  comp.noticed = new Map(); comp.headLog = {}; comp.inSight = true;
   comp.spotRejects = { cone: 0, narrow: 0 };
   comp.leaderWidth = -1; comp.widthCheck = 0; comp.formAngle = -1; comp.formDist = -1;
   comp.gaze = { away: false, left: 0, off: 0 }; comp.gazeHolds = []; comp.gazeBreaks = 0;
@@ -1802,12 +2013,53 @@ function enterState(s) {
     // ShareAttention is a copy of EyeContact, idle-break task included.
     comp.stateLen = lerp(3, 6, Math.random());
     comp.sinceBreak = 0;
+    comp.joinSpot = null;
+    if (s === "share" && P.fShareJoin && comp.focus.valid && comp.focus.p) {
+      // Follow Leader's bJoinLeaderToLook: beside you (160, outside personal space) and a step back (30), on her own side.
+      const near = dist(comp.p, leader.p) <= 260 && sightClear(comp.p, comp.focus.p) && leaderSeesHer(comp.p);
+      if (near) {
+        comp.joinSpot = V(comp.p.x, comp.p.y);
+      } else {
+        // Beside you first (90 deg off your line to the thing), then further forward (60, 40, 25):
+        // the first spot you see her at by turning, from which she sees the thing; her side first.
+        const to = norm(sub(comp.focus.p, leader.p));
+        const across = V(-to.y, to.x);
+        const thing = dist(leader.p, comp.focus.p);
+        const mine = ((comp.p.x - leader.p.x) * across.x + (comp.p.y - leader.p.y) * across.y) >= 0 ? 1 : -1;
+        const minR = Math.max(160, P.PersonalSpaceRadius + 10), maxR = Math.max(minR, thing - 60);
+        let best = null, bestScore = Infinity;
+        for (const ang of [90, 60, 40, 25]) for (const side of [mine, -mine]) for (const f of [0.4, 0.6, 0.8]) {
+          const r = ang >= 89 ? minR : clamp(thing * f, minR, maxR);   // beside you is beside you
+          const spot = add(leader.p, mul(rot(to, side * ang), r));
+          if (!placeOk(spot) || !leaderSeesHer(spot) || !sightClear(spot, comp.focus.p)) continue;
+          const score = r + 0.5 * dist(comp.p, spot) + (side !== mine ? 150 : 0) + (90 - ang) * 4;
+          if (score < bestScore) { bestScore = score; best = spot; }
+        }
+        comp.joinSpot = best || V(comp.p.x, comp.p.y);
+        comp.joins = (comp.joins || 0) + 1;
+      }
+    }
   } else if (s === "idle") {
     comp.stateLen = lerp(Math.min(P.IdleBreakMin, P.IdleBreakMax), Math.max(P.IdleBreakMin, P.IdleBreakMax), Math.random());
     comp.sinceBreak = 0;
     comp.standFace = null;
   } else if (s === "roam" || s === "wander") {
     comp.sinceBreak = 0;
+  }
+  if (s === "follow") {
+    comp.head = { kind: "ahead", left: 0, target: null, ref: null };
+    comp.checkInLeft = lerp(1.5, 4, Math.random());
+  }
+  if (s === "follow" && P.StayWhereSheIsDistance > 0 && len(leader.v) <= P.KeepWalkingLeaderSpeed) {
+    // Follow Leader's EnterState: fine where she is (near, in sight, out of your way) -> her spot.
+    const d = dist(comp.p, leader.p);
+    const fwd = rot(V(1, 0), leader.yaw);
+    const inWay = P.LeaderPathConeLength > 0 && inLeaderPathCone(fwd, comp.p, P.LeaderPathConeAngle, P.LeaderPathConeLength);
+    if (d <= P.StayWhereSheIsDistance && d >= P.PersonalSpaceRadius && !inWay && sightClear(comp.p, leader.p)) {
+      comp.spot = V(comp.p.x, comp.p.y);
+      comp.standFace = null;
+      comp.stays = (comp.stays || 0) + 1;
+    }
   }
 }
 
@@ -1900,6 +2152,8 @@ function stepCompanion(dt) {
     }
   }
   const settled = comp.roaming;
+  const toExamine = thingsToExamine();
+  comp.toExamine = toExamine;
 
   // TimeSinceLastIdleBreak, and RandomValue rerolled every RandomRerollInterval (2 s).
   comp.sinceBreak += dt;
@@ -1912,16 +2166,16 @@ function stepCompanion(dt) {
   // (OnTick -> Follow) or by completing. That is why a state can carry on after its entry
   // condition stopped being true, and why the order of checks matters.
   const enter = {
-    approach: () => P.SummonStareTime > 0 && noticed && comp.lookedAt > P.SummonStareTime
+    approach: () => P.fComeOver && P.SummonStareTime > 0 && noticed && comp.lookedAt > P.SummonStareTime
                     && gap > P.SummonDistance,                                     // ComeOver
     // EyeContact at any distance: you look and stand still, she stops wherever she is and turns
     // to you. Walking over is ComeOver's job, after a long look - never WalkWithYou's run.
-    rest:     () => noticed && !leaderMoving,                                     // EyeContact
-    share:    () => studying && !noticed && !leaderMoving,                        // ShareAttention
-    roam:     () => P.RoamRadius > 0 && settled && !noticed && !studying,        // RoamArea (Studying is its exit, so also not on entry)
-    wander:   () => P.WanderOffAfter > 0 && !leaderMoving && comp.sinceBreak > P.WanderOffAfter
+    rest:     () => P.fEyeContact && noticed && !leaderMoving,                                     // EyeContact
+    share:    () => P.fShareAttention && studying && !noticed && !leaderMoving,                        // ShareAttention
+    roam:     () => P.fRoam && P.RoamRadius > 0 && settled && !noticed && !studying && toExamine > 0,        // RoamArea (Studying is its exit, so also not on entry)
+    wander:   () => P.fWanderOff && P.WanderOffAfter > 0 && !leaderMoving && comp.sinceBreak > P.WanderOffAfter
                     && comp.rnd < P.WanderOffChance,                               // WanderOff
-    idle:     () => P.IdleBreakAfter > 0 && !leaderMoving && gap < P.IdleBreakMaxDistance
+    idle:     () => P.fIdleBreak && P.IdleBreakAfter > 0 && !leaderMoving && gap < P.IdleBreakMaxDistance
                     && comp.sinceBreak > P.IdleBreakAfter,                          // IdleBreak
   };
   const select = () => ["approach", "rest", "share", "roam", "wander", "idle"].find(s => enter[s]()) || "follow";
@@ -1940,7 +2194,7 @@ function stepCompanion(dt) {
       giveWay = enter.approach() || enter.roam()
                 || (noticed && !leaderMoving)
                 || enter.share()
-                || (!leaderMoving && comp.sinceBreak > P.IdleBreakFromWalkAfter && gap < P.IdleBreakMaxDistance);
+                || (P.fIdleBreak && !leaderMoving && comp.sinceBreak > P.IdleBreakFromWalkAfter && gap < P.IdleBreakMaxDistance);
   }
   if (giveWay) {
     const next = select();
@@ -1951,7 +2205,8 @@ function stepCompanion(dt) {
   const comeToRest = comp.mode === "rest";
   const strolling = comp.mode === "roam" || comp.mode === "wander";   // the Wander task
   // IdleBreak: a soft stop and a look about. EyeContact: come to rest facing you.
-  const standStill = comeToRest || comp.mode === "idle" || comp.mode === "share";
+  const standStill = comeToRest || comp.mode === "idle"
+                     || (comp.mode === "share" && !(comp.joinSpot && dist(comp.p, comp.joinSpot) > 40));
 
   // The tasks that finish on their own: the idle break's timer (in IdleBreak, and the one inside
   // EyeContact), and a wander leg that has gone on too long (MaxWanderTime 12 s).
@@ -2017,9 +2272,11 @@ function stepCompanion(dt) {
   const leaderLoitering = P.RoamLoiterRadius > 0
                           && dist(leader.p, leader.anchor) <= P.RoamLoiterRadius
                           && leader.loiterTime >= P.SettlePlantDelay;
-  if (comp.mode !== "follow" || !leaderLoitering) {
+  // The spot is the controller's in the game, so a glance or a look at something in between does
+  // not lose it; it is only re-chosen while the follow task runs.
+  if (!leaderLoitering) {
     comp.spot = null;
-  } else {
+  } else if (comp.mode === "follow") {
     const spotTaken = comp.spot && P.PersonalSpaceRadius > 0
                       && dist(comp.spot, leader.p) < P.PersonalSpaceRadius;
     const spotLeftBehind = comp.spot
@@ -2051,7 +2308,7 @@ function stepCompanion(dt) {
     const wasRoamAside = comp.roamAsideLeft > 0;
     comp.roamAsideLeft = Math.max(0, (comp.roamAsideLeft || 0) - dt);
     const heading = norm(leader.v);
-    if (P.StepAsideDistance > 0 && leaderSpeed > P.KeepWalkingLeaderSpeed && len(heading) > 1e-6
+    if (P.fRoamStepAside && P.StepAsideDistance > 0 && leaderSpeed > P.KeepWalkingLeaderSpeed && len(heading) > 1e-6
         && inLeaderPathCone(heading, comp.p, P.LeaderPathConeAngle, P.StepAsideDistance)) {
       const to = sub(comp.p, leader.p);
       const along = to.x * heading.x + to.y * heading.y;
@@ -2093,7 +2350,9 @@ function stepCompanion(dt) {
       if (!comp.roamTarget) {
         goal = V(comp.p.x, comp.p.y);
       } else if (dist(comp.p, comp.roamTarget.p) < 55) {
-        comp.roamDwell = P.RoamDwellTime;
+        comp.roamDwell = P.RoamDwellTimeMax > P.RoamDwellTime
+          ? lerp(P.RoamDwellTime, P.RoamDwellTimeMax, Math.random()) : P.RoamDwellTime;
+        if (comp.roamTarget.prop) comp.examined.set(comp.roamTarget.prop, simTime);
         comp.roamFace = comp.roamTarget.face;   // stand and look at what she came for
         // Something to show, and you near enough and in sight to be shown it.
         if (comp.roamTarget.prop && P.bGazeLeadOnFinds && P.RoamDwellTime > 0
@@ -2106,6 +2365,8 @@ function stepCompanion(dt) {
         goal = comp.roamTarget.p;
       }
     }
+  } else if (comp.mode === "share" && comp.joinSpot) {
+    goal = comp.joinSpot;   // coming to your side to look with you
   } else if (comp.mode === "idle" || comp.mode === "share") {
     goal = V(comp.p.x, comp.p.y);
   } else if (comeToRest) {
@@ -2171,6 +2432,9 @@ function stepCompanion(dt) {
 
   const wasMoving = comp.moving;
   let wantStart = false;
+  // A spot of her own behind a wall: the way there is round it, never "already there".
+  const wallBetween = (comp.mode === "share" && comp.joinSpot) && !lineClearForBody(comp.p, goal);
+  if (wallBetween) { startBand = 0; stopBand = Math.min(stopBand, 30); jitterBand = 0; }
   if (!comp.moving && goalDist > startBand) {
     wantStart = true;
   } else if (comp.moving && goalDist <= comp.stop) {
@@ -2274,7 +2538,21 @@ function stepCompanion(dt) {
   let input = V(0, 0);
   if (!parked) {
     const reach = furthestClear(comp.p, goal);
-    const canSteer = reach.clear || reach.dist >= P.MinSteerReach;
+    // A long way round (path over 1.3x the straight line + 2 m): steering at the furthest point she
+    // can reach leads into a dead end, so take the path. Path length refreshed twice a second.
+    if (!reach.clear) {
+      comp.detourAge = (comp.detourAge || 0) - dt;
+      if (comp.detourAge <= 0) {
+        comp.detourAge = 0.5;
+        const legs = findPath(comp.p, goal);
+        let len_ = 0, prev = comp.p;
+        if (legs) for (const q of legs) { len_ += dist(prev, q); prev = q; }
+        comp.detourLong = !!legs && len_ > dist(comp.p, goal) * 1.3 + 200;
+      }
+    } else {
+      comp.detourLong = false;
+    }
+    const canSteer = (reach.clear || reach.dist >= P.MinSteerReach) && !wallBetween && !comp.detourLong;
     comp.pathing = !canSteer;
     const aim = reach.clear ? goal : (canSteer ? reach.point : steerAlongPath(comp, goal, dt));
     let steer = norm(sub(aim, comp.p));
@@ -2350,6 +2628,10 @@ function stepCompanion(dt) {
   resolveObstacles(comp, BODY_RADIUS);
   resolveAgainstLeader();
 
+  /* ------------------------------ walking gaze ----------------------------- */
+  if (comp.mode === "follow" && P.bWalkingGaze) updateWalkingGaze(dt);
+  else if (comp.head) { comp.head.kind = "ahead"; comp.head.target = null; }
+
   /* --------------------------------- facing -------------------------------- */
   if (len(comp.v) > 15) {
     comp.yaw = rInterpConst(comp.yaw, yawOf(comp.v), dt, P.RotationRate);
@@ -2367,7 +2649,7 @@ function stepCompanion(dt) {
     // But not as a stare. The Look At task holds the gaze for a spell drawn from a bell curve,
     // looks a little away for a moment, and comes back; only while you are actually looking.
     let off = 0;
-    if (comeToRest && noticed) {
+    if (comeToRest && noticed && P.fBreakEyeContact) {
       const g = comp.gaze;
       g.left -= dt;
       if (g.left <= 0) {
@@ -2720,6 +3002,13 @@ function drawMap() {
 
   drawDetective(leader.p, leader.yaw, C.lead, "A");
   drawDetective(comp.p, comp.yaw, C.comp, "B");
+  if (comp.head && comp.head.target) {
+    mctx.strokeStyle = C.comp; mctx.globalAlpha = 0.75; mctx.lineWidth = 1.5; mctx.setLineDash([2, 3]);
+    mctx.beginPath(); mctx.moveTo(sx(comp.p.x), sy(comp.p.y)); mctx.lineTo(sx(comp.head.target.x), sy(comp.head.target.y)); mctx.stroke();
+    mctx.setLineDash([]); mctx.globalAlpha = 1;
+    mctx.fillStyle = C.comp; mctx.font = "11px system-ui, sans-serif";
+    mctx.fillText(comp.head.kind, sx(comp.p.x) + 12, sy(comp.p.y) - 12);
+  }
 
   // gap line
   mctx.strokeStyle = C.muted; mctx.globalAlpha = 0.5; mctx.lineWidth = 1.5; mctx.setLineDash([3, 5]);
@@ -2879,13 +3168,14 @@ function buildRack() {
   rackEl.innerHTML = GROUPS.map(g => `
     <details class="grp"${g.open ? " open" : ""}>
       <summary>${g.name}</summary>
-      <div class="body">${g.items.map(it => it.b ? boolRow(it) : sliderRow(it)).join("")}</div>
+      <div class="body">${g.items.map(it => it.choices ? choiceRow(it) : it.b ? boolRow(it) : sliderRow(it)).join("")}</div>
     </details>`).join("");
 
   for (const g of GROUPS) for (const it of g.items) {
     const el = document.getElementById("i-" + it.k);
     el.addEventListener("input", () => {
       P[it.k] = it.b ? el.checked : parseFloat(el.value);
+      if (it.feature) applyFeature(it.k);
       syncOne(it.k);
       refreshExports();
       savePrefs();
@@ -2898,6 +3188,44 @@ function sliderRow(it) {
     <input type="range" id="i-${it.k}" min="${it.min}" max="${it.max}" step="${it.step}" value="${it.v}">
     ${it.h ? `<span class="help">${it.h}</span>` : ""}</label>`;
 }
+function choiceRow(it) {
+  return `<label class="p" for="i-${it.k}">
+    <span class="top"><span class="name">${it.t}</span></span>
+    <select id="i-${it.k}">${it.choices.map(([v, label]) => `<option value="${v}"${v === it.v ? " selected" : ""}>${label}</option>`).join("")}</select>
+    ${it.h ? `<span class="help">${it.h}</span>` : ""}</label>`;
+}
+
+/**
+ * What each switch does to the simulation's own parameters, so the lab behaves as the game will.
+ * Off: the parameters go to their "off" value (0 / false), remembered so switching back on
+ * restores what was there. States (EyeContact, RoamArea...) are gated directly in the tree mirror.
+ */
+const FEATURE_KEYS = {
+  fRoamLeaveEarly: ["RoamLeaveConfirmTime"], fGazeLead: ["bGazeLeadOnFinds"],
+  fStayWhereSheIs: ["StayWhereSheIsDistance"], fReaction: ["ReactionTimeMean"], fStepAside: ["StepAsideDistance"],
+  fNotInPath: ["LeaderPathConeLength", "MinStandWidth"], fSideBySide: ["SideBySideMaxLeaderSpeed"],
+  fStrollCatchUp: ["StrollCatchUpFactor"], fWalkingGaze: ["bWalkingGaze"], fPassingGlance: ["PassingGlanceDistance"],
+  fSearchGlance: ["SearchAfterLostSight"], fCornerLook: ["CornerLookDistance"], fApproachGlance: ["ApproachGlanceDistance"],
+};
+const FEATURE_SAVED = {};
+function applyFeature(k) {
+  if (k === "RoamAreaSize") {
+    P.RoamRadius = Number(P.RoamAreaSize);
+    syncOne("RoamRadius");
+    return;
+  }
+  for (const key of FEATURE_KEYS[k] || []) {
+    const meta = META[key];
+    if (!P[k]) {
+      if (meta.b ? P[key] : Number(P[key]) !== 0) FEATURE_SAVED[key] = P[key];
+      P[key] = meta.b ? false : 0;
+    } else if (meta.b ? !P[key] : Number(P[key]) === 0) {
+      P[key] = key in FEATURE_SAVED ? FEATURE_SAVED[key] : DEFAULTS[key];
+    }
+    syncOne(key);
+  }
+}
+
 function boolRow(it) {
   return `<label class="p bool" for="i-${it.k}">
     <input type="checkbox" id="i-${it.k}"${it.v ? " checked" : ""}>
@@ -2906,6 +3234,7 @@ function boolRow(it) {
 function syncOne(k) {
   const it = META[k], el = document.getElementById("i-" + k);
   if (it.b) { el.checked = !!P[k]; return; }
+  if (it.choices) { el.value = String(P[k]); return; }
   el.value = P[k];
   const n = document.getElementById("n-" + k);
   const dec = it.step < 1 ? 2 : 0;
@@ -2984,6 +3313,107 @@ async function pushLive() {
   else { st.textContent = `Nothing got through (${firstError}). Is the game running with Remote Control on?`; st.className = "status bad"; }
 }
 
+/**
+ * Everything the switchboard and the investigating values add up to, as the StateTree changes
+ * PushCompanionConfig applies to /Game/AI/ST_Companion: which states run, the properties of the
+ * tasks in them (found by name) and the evaluator's. A switch that is off sends the property's
+ * "off" value, whatever its slider says.
+ */
+function companionConfig() {
+  const on = k => !!P[k];
+  const val = (feature, key) => (feature === null || P[feature]) ? (META[key].b ? !!P[key] : Number(P[key])) : (META[key].b ? false : 0);
+  const follow = {
+    ReactionTimeMean: val("fReaction", "ReactionTimeMean"),
+    StepAsideDistance: val("fStepAside", "StepAsideDistance"),
+    LeaderPathConeLength: val("fNotInPath", "LeaderPathConeLength"),
+    MinStandWidth: val("fNotInPath", "MinStandWidth"),
+    SideBySideMaxLeaderSpeed: val("fSideBySide", "SideBySideMaxLeaderSpeed"),
+    StrollCatchUpFactor: val("fStrollCatchUp", "StrollCatchUpFactor"),
+    StayWhereSheIsDistance: val("fStayWhereSheIs", "StayWhereSheIsDistance"),
+  };
+  const area = Number(P.RoamRadius);
+  const tasks = [];
+  for (const st of ["WalkWithYou", "ComeOver", "EyeContact", "ShareAttention", "TalkingToYou"]) {
+    tasks.push({ state: "Root/Follow/" + st, task: "Viper Follow Leader", props: Object.assign({}, follow,
+      st === "ShareAttention" ? { bJoinLeaderToLook: on("fShareJoin"), bComeToRest: !on("fShareJoin"),
+                                  JoinViewHalfAngle: Number(P.StandViewHalfAngle) } : {},
+      st === "WalkWithYou" ? {
+        bWalkingGaze: on("fWalkingGaze"),
+        PassingGlanceDistance: val("fPassingGlance", "PassingGlanceDistance"),
+        SearchAfterLostSight: val("fSearchGlance", "SearchAfterLostSight"),
+        CornerLookDistance: val("fCornerLook", "CornerLookDistance"),
+        ApproachGlanceDistance: val("fApproachGlance", "ApproachGlanceDistance"),
+        CheckInIntervalWalking: `(X=${Number(P.CheckInWalkMin)},Y=${Number(P.CheckInWalkMax)})`,
+        CheckInIntervalStanding: `(X=${Number(P.CheckInStandMin)},Y=${Number(P.CheckInStandMax)})`,
+      } : {}) });
+  }
+  // Not ShareAttention: there she looks at the clue, not at you, and the asset keeps it steady.
+  for (const st of ["EyeContact", "ComeOver", "TalkingToYou"]) {
+    tasks.push({ state: "Root/Follow/" + st, task: "Viper Look At", props: { bBreakEyeContact: on("fBreakEyeContact") } });
+  }
+  tasks.push({ state: "Root/Follow/RoamArea", task: "Viper Wander", props: {
+    MaxLeashFromLeader: area, WanderRadius: area,
+    DwellTime: Number(P.RoamDwellTime), DwellTimeMax: Number(P.RoamDwellTimeMax),
+    WanderSpeed: Number(P.RoamSpeed), StandOffFromFind: Number(P.RoamStandOff),
+    bGazeLeadOnFinds: val("fGazeLead", "bGazeLeadOnFinds"),
+    bOnlyInLeaderView: on("fRoam") && on("fRoamInView"), LeaderViewHalfAngle: Number(P.RoamViewHalfAngle),
+    StandViewHalfAngle: Number(P.StandViewHalfAngle),
+    StepAsideDistance: on("fRoamStepAside") ? Number(P.StepAsideDistance) || 250 : 0,
+  } });
+  return {
+    states: {
+      "Root/Follow/EyeContact": on("fEyeContact"), "Root/Follow/ComeOver": on("fComeOver"),
+      "Root/Follow/ShareAttention": on("fShareAttention"), "Root/Follow/RoamArea": on("fRoam"),
+      "Root/Follow/WanderOff": on("fWanderOff"), "Root/Follow/IdleBreak": on("fIdleBreak"),
+    },
+    tasks,
+    evaluator: {
+      FindSearchRadius: area, LeaderSettleRadius: area + 150,
+      LeaderLoiterRadius: Number(P.RoamLoiterRadius), LeaderSettleTime: Number(P.RoamIdleTime),
+      LeaveAreaConfirmTime: val("fRoamLeaveEarly", "RoamLeaveConfirmTime"),
+      FocusHoldTime: Number(P.FocusHoldTime),
+      bOnlyFindsInLeaderView: on("fRoamInView"), LeaderViewHalfAngle: Number(P.RoamViewHalfAngle),
+    },
+  };
+}
+
+/**
+ * Push to Unreal: the switchboard into the StateTree asset (saved, so it sticks), then every live
+ * value through ViperTune, so no override left from an earlier push contradicts what was chosen.
+ */
+async function pushFeatures() {
+  const st = document.getElementById("featurestatus");
+  const host = document.getElementById("host").value.replace(/\/+$/, "");
+  st.textContent = "Pushing to the editor..."; st.className = "status";
+  try {
+    const res = await fetch(host + "/remote/object/call", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        objectPath: "/Script/Multiplayer_GASEditor.Default__ViperStateTreeEditLibrary",
+        functionName: "PushCompanionConfig",
+        parameters: { ConfigJson: JSON.stringify(companionConfig()) },
+        generateTransaction: true,
+      }),
+    });
+    const body = await res.json();
+    const report = body.ReturnValue || body.errorMessage || "The editor said nothing.";
+    document.getElementById("featurereport").textContent = report;
+    const bad = /ERROR/.test(report) || !res.ok;
+    st.textContent = bad ? "The editor reported a problem - see below." : "StateTree updated and saved. Pushing live values...";
+    st.className = bad ? "status bad" : "status ok";
+    if (!bad) {
+      await pushLive();
+      st.textContent = "Done: StateTree saved, live values pushed. Play to see it.";
+    }
+  } catch (e) {
+    st.textContent = window.location.protocol === "https:"
+      ? "A page served over https cannot call the editor on plain http: open Tools/FollowLab.html from disk."
+      : "No editor answered on " + host + ". Is it open, and was WebControl.StartServer run?";
+    st.className = "status bad";
+  }
+}
+
 const PREF_KEY = "viper-follow-lab-v1";
 function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify(P)); } catch (e) {} }
 function loadPrefs() {
@@ -3033,6 +3463,10 @@ document.getElementById("pin").addEventListener("click", () => {
 document.getElementById("copycmds").addEventListener("click", () => copyText(tuneLines().join("\n"), "Commands"));
 document.getElementById("copyjson").addEventListener("click", () => copyText(JSON.stringify(P, null, 2), "JSON"));
 document.getElementById("push").addEventListener("click", pushLive);
+document.getElementById("featurepush").addEventListener("click", pushFeatures);
+document.getElementById("featurecopy").addEventListener("click", () => {
+  copyText(JSON.stringify(companionConfig(), null, 2), "Companion config");
+});
 
 document.getElementById("tracefile").addEventListener("change", e => {
   const f = e.target.files && e.target.files[0];

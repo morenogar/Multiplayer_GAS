@@ -144,6 +144,30 @@ struct FViperCompanionEvaluatorInstanceData
 	UPROPERTY(EditAnywhere, Category = "Parameter|Roaming", meta = (ClampMin = "0"))
 	float LeaveAreaConfirmTime = 0.3f;
 
+	/**
+	 * Radius round the anchor searched for things she has not examined yet (NumThingsToExamine).
+	 * Keep it the same as the area the investigating state's wander task searches.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Roaming", meta = (ClampMin = "0"))
+	float FindSearchRadius = 600.f;
+
+	/**
+	 * Only count things the leader can see: inside LeaderViewHalfAngle of where their camera points
+	 * and with nothing in between. She investigates what is in front of the player, so the player
+	 * sees her do it, rather than wandering off behind their back. Keep it the same as the
+	 * investigating state's Wander.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Roaming")
+	bool bOnlyFindsInLeaderView = true;
+
+	/**
+	 * Half-angle, flat, of the leader's view for the test above. 180, the default, is all the way
+	 * round: what counts is that they would see it by turning, from where they stand, with nothing in
+	 * between - not that it is on their screen right now. Narrow it to keep her in front of them.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Roaming", meta = (ClampMin = "0", ClampMax = "180"))
+	float LeaderViewHalfAngle = 180.f;
+
 	/** How often RandomValue is re-rolled. A value that holds for a while, so states do not flicker. */
 	UPROPERTY(EditAnywhere, Category = Parameter, meta = (ClampMin = "0.1"))
 	float RandomRerollInterval = 2.f;
@@ -255,6 +279,17 @@ struct FViperCompanionEvaluatorInstanceData
 	UPROPERTY(EditAnywhere, Category = Output)
 	bool bLeaderSettled = false;
 
+	/**
+	 * Things to examine round the anchor that she has not looked at recently. Gate investigating on
+	 * this: with nothing new to look at, a person stays with you rather than walking about for the
+	 * sake of it - which is what read as a patrol.
+	 */
+	UPROPERTY(EditAnywhere, Category = Output)
+	int32 NumThingsToExamine = 0;
+
+	UPROPERTY(EditAnywhere, Category = Output)
+	bool bHasThingToExamine = false;
+
 	/** False when a wall is in the way. Use it to gate teleporting and to decide to catch up. */
 	UPROPERTY(EditAnywhere, Category = Output)
 	bool bHasLineOfSightToLeader = false;
@@ -289,6 +324,14 @@ struct FViperCompanionEvaluatorInstanceData
 	/** Seconds the leader has been walking out of the area, for LeaveAreaConfirmTime. */
 	UPROPERTY()
 	float LeavingAreaTime = 0.f;
+
+	/** The find search is a level-wide actor query, so it runs twice a second, not every tick. */
+	UPROPERTY()
+	float FindCheckCountdown = 0.f;
+
+	/** The controller's examined revision at the last count: a change means count again now. */
+	UPROPERTY()
+	int32 LastExaminedRevision = -1;
 
 	UPROPERTY()
 	bool bWroteCsvHeader = false;
@@ -603,6 +646,50 @@ struct FViperFollowLeaderTaskInstanceData
 	float SettlePlantDelay = 2.5f;
 
 	/**
+	 * Coming back to this task with the leader standing (after looking at something, a glance at
+	 * them, a pause): if she is already within this distance of them, in sight and out of their
+	 * way, where she is becomes her spot. Walking back to the spot she had before, or round to
+	 * their back, every time she finished doing something was the most forced thing she did.
+	 * 0 = always return to the old spot.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Settling", meta = (ClampMin = "0"))
+	float StayWhereSheIsDistance = 450.f;
+
+	/**
+	 * The leader is studying something (bind JoinFocusPoint to the evaluator's LeaderFocusPoint):
+	 * she comes and stands at their side to look at it with them - beside and a little behind, so
+	 * she does not block their view, on the side she is already on. Already close and able to see
+	 * it, she stays where she is. Use with bComeToRest off. "What are you looking at?" is walking
+	 * over, not staring at it from across the room.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Join")
+	bool bJoinLeaderToLook = false;
+
+	/** What the leader is looking at. Bind it to the evaluator's LeaderFocusPoint. */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Join", meta = (EditCondition = "bJoinLeaderToLook"))
+	FVector JoinFocusPoint = FVector::ZeroVector;
+
+	/** How far to the leader's side she stands. Never inside PersonalSpaceRadius: she keeps that anyway. */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Join", meta = (EditCondition = "bJoinLeaderToLook", ClampMin = "0"))
+	float JoinSideDistance = 160.f;
+
+	/**
+	 * Where she goes has to be somewhere the leader sees her if they turn round: a clear way from
+	 * where they stand (JoinViewClearance either side). This is the half-angle from where their camera
+	 * points; 180, the default, is all round, so beside them is fine. Lower it to keep her on screen.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Join", meta = (EditCondition = "bJoinLeaderToLook", ClampMin = "0", ClampMax = "180"))
+	float JoinViewHalfAngle = 180.f;
+
+	/** ...and the way from their camera to her has to be clear this wide either side, not just a ray. */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Join", meta = (EditCondition = "bJoinLeaderToLook", ClampMin = "0"))
+	float JoinViewClearance = 35.f;
+
+	/** Already within this of the leader, with a clear sight of the thing: she stays and only turns. */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Join", meta = (EditCondition = "bJoinLeaderToLook", ClampMin = "0"))
+	float JoinNearEnough = 260.f;
+
+	/**
 	 * How far off dead-behind the chosen spot may be, rolled afresh each time. 0 puts her forever
 	 * directly behind the leader, which is where the plain slot always left her.
 	 */
@@ -702,6 +789,68 @@ struct FViperFollowLeaderTaskInstanceData
 	UPROPERTY(EditAnywhere, Category = "Parameter|Speed", meta = (ClampMin = "0"))
 	float StrollCatchUpMaxGap = 1100.f;
 
+	/**
+	 * This task drives her head while it runs: ahead along the way she is walking, with glances -
+	 * at the leader now and then, round corners before she takes them, at things she passes, after
+	 * the leader when they drop out of sight. People walking together look mostly where they are
+	 * going and only now and then at each other; a Look At task holding the leader all the time
+	 * read as staring. Leave off in states where another task owns the gaze (EyeContact...).
+	 */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Gaze")
+	bool bWalkingGaze = false;
+
+	/** Seconds between glances at the leader while walking, min/max. */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Gaze", meta = (EditCondition = "bWalkingGaze", ClampMin = "0.5"))
+	FVector2D CheckInIntervalWalking = FVector2D(6.f, 14.f);
+
+	/** Seconds between glances at the leader while both are standing, min/max. Standing together, people look more. */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Gaze", meta = (EditCondition = "bWalkingGaze", ClampMin = "0.5"))
+	FVector2D CheckInIntervalStanding = FVector2D(3.f, 7.f);
+
+	/** How long a glance at the leader lasts while walking, min/max. */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Gaze", meta = (EditCondition = "bWalkingGaze", ClampMin = "0.1"))
+	FVector2D CheckInDurationWalking = FVector2D(0.5f, 0.9f);
+
+	/** How long a look at the leader lasts while standing, min/max. */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Gaze", meta = (EditCondition = "bWalkingGaze", ClampMin = "0.1"))
+	FVector2D CheckInDurationStanding = FVector2D(1.2f, 2.5f);
+
+	/** No glance at a leader further round than this from where she faces: nobody cranes round for a check. */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Gaze", meta = (EditCondition = "bWalkingGaze", ClampMin = "0", ClampMax = "180"))
+	float CheckInMaxAngle = 140.f;
+
+	/** Things worth looking at within this of her catch her eye as she walks past (0 = off). */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Gaze", meta = (EditCondition = "bWalkingGaze", ClampMin = "0"))
+	float PassingGlanceDistance = 450.f;
+
+	/** ...and only ahead of her or to the side, within this of where she is walking. */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Gaze", meta = (EditCondition = "bWalkingGaze", ClampMin = "0", ClampMax = "180"))
+	float PassingGlanceAngle = 100.f;
+
+	/** How long the passing glance lasts, min/max. */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Gaze", meta = (EditCondition = "bWalkingGaze", ClampMin = "0.1"))
+	FVector2D PassingGlanceTime = FVector2D(0.8f, 1.4f);
+
+	/** Leader out of sight this long and she looks to where she last saw them (0 = off). */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Gaze", meta = (EditCondition = "bWalkingGaze", ClampMin = "0"))
+	float SearchAfterLostSight = 0.8f;
+
+	/** On seeing them again after that, she looks at them for this long: there you are. */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Gaze", meta = (EditCondition = "bWalkingGaze", ClampMin = "0"))
+	float FoundAgainGlanceTime = 0.8f;
+
+	/** The leader walking towards her from within this, and she looks at them (0 = off). */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Gaze", meta = (EditCondition = "bWalkingGaze", ClampMin = "0"))
+	float ApproachGlanceDistance = 700.f;
+
+	/** Within this of a corner on her path, her head turns into it before her body does (0 = off). */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Gaze", meta = (EditCondition = "bWalkingGaze", ClampMin = "0"))
+	float CornerLookDistance = 300.f;
+
+	/** ...for corners that turn at least this much. */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Gaze", meta = (EditCondition = "bWalkingGaze", ClampMin = "0", ClampMax = "180"))
+	float CornerLookMinTurn = 30.f;
+
 	/*------------------------------ Internal ----------------------------------*/
 
 	UPROPERTY()
@@ -794,6 +943,56 @@ struct FViperFollowLeaderTaskInstanceData
 	/** The parameter dump goes out on the first tick, not on entry: see the comment there. */
 	UPROPERTY()
 	bool bLoggedParams = false;
+
+	/** Walking gaze: what she is looking at (EWalkingGaze as int), and for how long still. */
+	UPROPERTY()
+	int32 GazeKind = 0;
+
+	UPROPERTY()
+	float GazeTimeLeft = 0.f;
+
+	UPROPERTY()
+	TObjectPtr<AActor> GazeActor = nullptr;
+
+	UPROPERTY()
+	FVector GazeLocation = FVector::ZeroVector;
+
+	UPROPERTY()
+	float CheckInCountdown = 0.f;
+
+	UPROPERTY()
+	float GazeScanCountdown = 0.f;
+
+	UPROPERTY()
+	float LostSightTime = 0.f;
+
+	UPROPERTY()
+	bool bLeaderInSight = true;
+
+	UPROPERTY()
+	FVector LastSeenLeaderLocation = FVector::ZeroVector;
+
+	/** The head is ours to clear on exit: this task set it. */
+	UPROPERTY()
+	bool bGazeOwned = false;
+
+	/** Join: decided once per entry - come over, or fine where she is - and where that is. */
+	UPROPERTY()
+	bool bJoinDecided = false;
+
+	UPROPERTY()
+	FVector JoinSpot = FVector::ZeroVector;
+
+	/**
+	 * Navmesh path length to a planted spot that cannot be walked to in a straight line, refreshed
+	 * twice a second. The start band compares distance: straight-line, a spot just behind a wall
+	 * looked close enough to have arrived and she stood behind the wall for good.
+	 */
+	UPROPERTY()
+	float GoalPathLength = -1.f;
+
+	UPROPERTY()
+	float GoalPathCountdown = 0.f;
 
 	/**
 	 * Whether she is standing on a chosen spot this frame. The spot itself, and the clock that
@@ -1036,6 +1235,45 @@ struct FViperWanderTaskInstanceData
 	float DwellTime = 2.5f;
 
 	/**
+	 * Above DwellTime: the stand lasts a random time between the two. The same length every time is
+	 * a metronome, and people linger on what catches them for as long as it does. 0 = always DwellTime.
+	 */
+	UPROPERTY(EditAnywhere, Category = Parameter, meta = (ClampMin = "0"))
+	float DwellTimeMax = 0.f;
+
+	/**
+	 * Only ever walk to something worth examining, never to bare ground; fails when there is nothing.
+	 * Walking to an empty spot to stand there is what reads as a patrol.
+	 */
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	bool bFindsOnly = false;
+
+	/**
+	 * Only go to things the leader can see, and only stand where the leader can see her: inside
+	 * LeaderViewHalfAngle of their camera and with nothing in between. Investigating where the player
+	 * is looking is investigating with them; behind their back it is wandering off.
+	 */
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	bool bOnlyInLeaderView = false;
+
+	UPROPERTY(EditAnywhere, Category = Parameter, meta = (EditCondition = "bOnlyInLeaderView", ClampMin = "0", ClampMax = "180"))
+	float LeaderViewHalfAngle = 180.f;
+
+	/**
+	 * Where she stands has to be somewhere the leader sees her if they turn round: a clear way from
+	 * where they stand to her (StandViewClearance either side, not one thin ray). If the spot next to
+	 * a find is not, she tries round the find until one is. The player must never wonder where she
+	 * has gone. This is the half-angle from where their camera points; 180, the default, is all
+	 * round (behind them is fine). Lower it to keep her on their screen.
+	 */
+	UPROPERTY(EditAnywhere, Category = Parameter, meta = (EditCondition = "bOnlyInLeaderView", ClampMin = "0", ClampMax = "180"))
+	float StandViewHalfAngle = 180.f;
+
+	/** ...and the way from their camera to her has to be clear this wide either side, not just a ray. */
+	UPROPERTY(EditAnywhere, Category = Parameter, meta = (EditCondition = "bOnlyInLeaderView", ClampMin = "0"))
+	float StandViewClearance = 35.f;
+
+	/**
 	 * Gaze-leading. On arriving at something to examine with the leader in sight, she looks at it,
 	 * glances at the leader, and looks back at it: the way a person points a thing out with their
 	 * eyes. Needs bLookAtDestination, since that is what owns her head here.
@@ -1094,6 +1332,10 @@ struct FViperWanderTaskInstanceData
 	/** This leg ended at an interactable (the FIND case), not at open ground. */
 	UPROPERTY()
 	bool bAtFind = false;
+
+	/** The find this leg walks to, marked as examined once she has stood at it. */
+	UPROPERTY()
+	TObjectPtr<AActor> FindActor = nullptr;
 
 	/** 0 none, 1 looking at the find, 2 glancing at the leader, 3 back on the find for good. */
 	UPROPERTY()

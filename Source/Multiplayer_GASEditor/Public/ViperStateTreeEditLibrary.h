@@ -114,6 +114,45 @@ public:
 	static FString AddFloatTransitionCondition(UStateTree* StateTree, const FString& StatePath,
 		int32 TransitionIndex, const FString& EvaluatorProperty, const FString& Operator, float Value);
 
+	/**
+	 * Applies a whole companion configuration in one go - what the browser lab's feature switches
+	 * add up to - then compiles the tree. JSON:
+	 *   { "states":    { "Root/Follow/RoamArea": true, ... },
+	 *     "tasks":     [ { "state": "Root/Follow/WalkWithYou", "task": "Viper Follow Leader",
+	 *                      "props": { "StepAsideDistance": "250", ... } }, ... ],
+	 *     "evaluator": { "FindSearchRadius": "600", ... } }
+	 * Tasks are found by their name in the state (the first one with it). Values are text, as the
+	 * details panel would take them. Returns one line per change, and every error.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
+	static FString ApplyCompanionConfig(UStateTree* StateTree, const FString& ConfigJson);
+
+	/**
+	 * ApplyCompanionConfig on /Game/AI/ST_Companion, then saves it. The entry point for the lab's
+	 * Push to Unreal, through Remote Control:
+	 *   PUT http://127.0.0.1:30010/remote/object/call
+	 *   { "objectPath": "/Script/Multiplayer_GASEditor.Default__ViperStateTreeEditLibrary",
+	 *     "functionName": "PushCompanionConfig", "parameters": { "ConfigJson": "..." } }
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
+	static FString PushCompanionConfig(const FString& ConfigJson);
+
+	/** Removes a state's TaskIndex-th task and every binding into it. */
+	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
+	static FString RemoveTask(UStateTree* StateTree, const FString& StatePath, int32 TaskIndex);
+
+	/** Switches a state on or off. A disabled state is never selected; it stays in the asset to switch back on. */
+	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
+	static FString SetStateEnabled(UStateTree* StateTree, const FString& StatePath, bool bEnabled);
+
+	/**
+	 * Sets one property of a node's instance data from text, as the details panel would - e.g.
+	 * NodeKind "Task", index 0, "DwellTime", "3.0". NodeKind is "Condition", "Task" or "Transition[N]".
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
+	static FString SetNodeProperty(UStateTree* StateTree, const FString& StatePath, const FString& NodeKind,
+		int32 NodeIndex, const FString& PropertyName, const FString& ValueText);
+
 	/** Compiles the tree (what the editor does on save) and returns the compiler's messages. */
 	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
 	static FString CompileStateTree(UStateTree* StateTree);

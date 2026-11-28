@@ -195,6 +195,164 @@ Escenario `scenario_roam.txt`: recluta, va hacia ella, se aleja (`ViperPilotWand
 `sim-check.js scenario` añade cuatro fases al final (deambular, irte, deambular, ir hacia ella).
 Lo que queda igual: dentro del área no camina a tu lado (es la idea de RoamArea).
 
+### Patrulla menos forzada (28-11, tarde)
+
+Lo que la hacía parecer una guardia de ronda, y cómo queda:
+
+| Antes | Ahora | Dónde |
+|---|---|---|
+| *WanderOff*: a los 6 s parado, 60% de veces, se iba a puntos al azar a su alrededor (hasta 14 m de ti) | **Desactivado** en el árbol (sigue en el asset; `set_state_enabled` lo reactiva) | `ST_Companion` |
+| *RoamArea* iba a cualquier sitio, y sin nada que mirar, a suelo vacío; alternaba entre las dos cosas más cercanas cada 2,5 s | Solo va a cosas que **no ha mirado** en los últimos `ExaminedMemoryTime` 120 s; sin nada nuevo, se queda contigo. El árbol entra solo con `bHasThingToExamine` (evaluador: `NumThingsToExamine` en `FindSearchRadius` 600 del ancla) | controlador (`MarkExamined`/`WasExaminedRecently`), evaluador, `Wander.bFindsOnly`, `ST_Companion` |
+| Miraba cada cosa 2,5 s exactos | Entre 3 y 6 s (`DwellTime`/`DwellTimeMax`) | RoamArea `Wander` |
+| Área de 7,5 m | 6 m (`MaxLeashFromLeader`, `WanderRadius`, `FindSearchRadius`); salir del área sigue a 7,5 m o al irte (`LeaveAreaConfirmTime`) | RoamArea, evaluador |
+| Al terminar algo (mirar una cosa, una mirada tuya) volvía andando a su sitio de antes | Si está a menos de `StayWhereSheIsDistance` 450, a la vista y fuera de tu camino, **se queda donde está** | `Follow Leader` (EnterState) |
+| Si lo que queda está pegado a ti o fuera del navmesh, entraba y fallaba en bucle | Lo da por visto (se ve desde ahí) | `Wander` |
+
+La web además perdía su sitio cada vez que la mirabas (en el juego vive en el controlador y no):
+corregido para que haga lo mismo. Medido en la web, 60 s quieto junto a tres cosas: antes 48 m
+andados y 10 sitios distintos; ahora 10-11 m, las tres cosas una vez y el resto quieta (idle,
+mirada). Herramientas nuevas: `set_state_enabled`, `set_node_property` (`ViperStateTreeTools`).
+Copia previa del asset: `Backups/ST_Companion_2026-11-28_1400_antes-patrulla.uasset`.
+Escenario: `scenario_patrol.txt` (recluta, quieto ~90 s, se va). En juego (`run_patrol2/3`): mira
+`ViperClueActor_28`, `_25` y `_29` una vez cada una (3,5-6 s), luego idle breaks a tu lado; al irte
+`LEFT THE AREA 491 (walking out)`; al volver de una pausa `STAYS where she is, 226 from them`.
+Corregido al probar: marcaba como vista solo si llegaba al punto exacto (el navmesh a veces no
+deja) y volvía a la misma cosa cada 4 s; el evaluador recontaba cada 0,5 s y RoamArea fallaba en
+bucle mientras (ahora recuenta al marcar, `GetExaminedRevision`); y la transición de WalkWithYou
+hacia RoamArea no pedía `bHasThingToExamine` ni `!Studying`, así que salía y volvía cada 0,15 s.
+
+### Mirada al caminar (28-11, tarde)
+
+Investigación: al cambiar de dirección, los ojos y luego la cabeza se adelantan al cuerpo
+(Hollands et al. 2002; estudios de RV de McGill y DLR); caminando y hablando se mira mucho menos
+al otro que de pie, pero se sigue mirando para mostrar que se va juntos (Mayor & Bangerter 2016).
+En el juego, *WalkWithYou* tenía un `Look At` al jugador todo el rato (con apartes cortos): leía
+como mirarte fijamente mientras andáis.
+
+Ahora `Follow Leader` lleva la cabeza en *WalkWithYou* (`bWalkingGaze`, el `Look At` quitado con
+`remove_task`). Por prioridad:
+
+| Mirada | Cuándo | Parámetros |
+|---|---|---|
+| Te busca | te pierde de vista más de `SearchAfterLostSight` 0,8 s: mira donde te vio por última vez | |
+| Te mira al acercarte | vas hacia ella desde menos de `ApproachGlanceDistance` 700 | |
+| "Ahí estás" | al volver a verte, `FoundAgainGlanceTime` 0,8 s | |
+| Al pasar | algo sin ver a menos de `PassingGlanceDistance` 450, delante o al lado (`PassingGlanceAngle` 100), 0,8–1,4 s; no vuelve a mirarlo en 90 s (`MarkNoticed`, aparte de "examinado") | |
+| Te mira de vez en cuando | andando cada 6–14 s, 0,5–0,9 s; parados cada 3–7 s, 1,2–2,5 s; no si estás a más de 140° de su frente; y al echar a andar contigo | `CheckInInterval*`, `CheckInDuration*`, `CheckInMaxAngle` |
+| Esquinas | a menos de `CornerLookDistance` 300 de un giro de más de 30° en su camino, mira por dónde va a girar | `CornerLookMinTurn` |
+| Delante | el resto | |
+
+Web (`sim-check`): andando, cabeza delante 89–94 % y a ti 6–11 %; parados, a ti 27–35 %.
+Copia previa del asset: `Backups/ST_Companion_2026-11-28_1500_antes-mirada.uasset`.
+
+### Panel de funciones en la web y Push to Unreal (28-11, tarde)
+
+En FollowLab, el primer grupo es **AI features**: cada comportamiento con su interruptor, y el
+tamaño del área de investigación (4 / 6 / 10 / 15 m). El simulador cambia al momento. El botón
+**Push to Unreal** (encima del grupo) manda todo a `ST_Companion` y lo guarda:
+
+- Estados: EyeContact, ComeOver, ShareAttention, RoamArea, WanderOff (apagado por defecto), IdleBreak.
+- `Follow Leader` (WalkWithYou, ComeOver, EyeContact, ShareAttention, TalkingToYou): reacción,
+  apartarse, no ponerse en tu camino/puertas, a tu lado al pasear, no correr si paseas, quedarse
+  donde está; en WalkWithYou además la mirada al caminar y sus cuatro partes.
+- `Look At` (EyeContact, ComeOver, TalkingToYou): apartar la mirada a ratos.
+- `Wander` de RoamArea: radio, tiempos, señalar con la mirada, apartarse.
+- Evaluador: radio de búsqueda, radio del área (+150), salir pronto, tiempos.
+
+Un interruptor apagado manda el valor "apagado" (0 / false) aunque el deslizador diga otra cosa.
+Después empuja los valores en vivo (`SetOverride`) para que ningún override viejo contradiga.
+Por dentro: `UViperStateTreeEditLibrary::PushCompanionConfig(json)` → `ApplyCompanionConfig`
+(estados por ruta, tasks por nombre dentro del estado, evaluador) + compilar + guardar. Tuvo que
+entrar en la lista de Remote Control (`Config/DefaultRemoteControl.ini`), y también `SetOverride`,
+que no estaba: el botón *Push every value* era rechazado igual. "Copy config" copia el JSON;
+`node sim-check.js config [Param=valor...]` lo imprime.
+Probado contra el editor: una variante (WanderOff on, sin reacción, área 4 m) → `11 changed,
+0 errors; compiled OK ... saved`; y vuelta a los valores por defecto con el mismo botón.
+Hace falta abrir la página desde disco (no desde https) y el editor con `WebControl.StartServer`.
+
+### Investigar solo lo que ves (28-11, tarde)
+
+RoamArea solo va a cosas que el jugador **ve**: dentro de `LeaderViewHalfAngle` 55° a cada lado
+de donde apunta su cámara (`GetPlayerViewPoint`, ángulo plano) y sin nada en medio (trazo de
+visibilidad); y el sitio donde ella se pondría también tiene que verse (a 1 m de altura). Lo que
+queda a tu espalda espera a que te gires. Evaluador: `bOnlyFindsInLeaderView` (cuenta solo lo que
+ves); `Wander` de RoamArea: `bOnlyInLeaderView`. Si falla, solo da por visto lo que ves.
+En el panel de la web: "...only things you can see" y el ángulo; Push to Unreal lo manda.
+El log de `wander | FIND` dice ahora a cuántos grados de tu vista estaba.
+Web: con el filtro 7 de 8 elecciones dentro de tu vista; sin él, 2 de 8.
+Copia previa del asset: `Backups/ST_Companion_2026-11-28_1630_antes-vista.uasset`.
+
+### Batería de media hora en el juego (28-11, tarde)
+
+`Tools/TestBench/battery.sh [prefijo]` juega 11 partidas seguidas (~28 min) con el mismo binario y
+pasa `analyze_battery.py` por todos los logs. `RUNS="explore:160 sprint:155" bash battery.sh x`
+para un subconjunto. Escenarios: walk, view, patrol, lookat, share, roam, explore (nuevo: deambula
+a 150/300/450), stopgo (nuevo: anda y para, mirándola, a una pared o a una pista), sprint (nuevo:
+corre a 600, vuelve hacia ella, pasea), loiter y plant (jugador por comandos ViperQ).
+Comprobaciones por log: sin errores del StateTree; sin parpadeo de estados (más de 6 entradas a
+Follow en 5 s); sin ráfagas de fallos al investigar; nunca la patrulla vieja ni suelo vacío; nunca
+la misma cosa dos veces en 120 s; cada cosa dentro de tu vista; nunca más de 10 s a más de 15 m;
+nunca atascada lejos de ti parado. Y cuenta cada comportamiento (miradas, apartarse, irse del
+área, quedarse donde está, reacción, a tu lado...).
+
+Primera pasada (`battery_bat.txt`): 9 de 11 limpias; en explore y sprint, ráfagas de 10-15 fallos
+al investigar en 0,1 s con el jugador andando (seguía "asentado" los 0,3 s antes de notar que te
+vas, la cosa estaba en tu camino, y el árbol reintenta 5 veces por fotograma). Además lo marcaba
+como visto sin estar quieto. **Corregido**: si `Wander` no encuentra adónde ir, la investigación
+queda en pausa 1,5 s (`BlockInvestigating`; el evaluador dice "nada que mirar" mientras) y solo
+da por visto lo cercano si estás quieto. Segunda pasada de las cuatro con más movimiento
+(`battery_bat2.txt`): **0 fallos**. Todas las funciones aparecen en el juego salvo ComeOver, que no
+escribe log propio (se vio el 27-11 con `scenario_lookat`).
+
+### Se acerca a mirar contigo (28-11, tarde)
+
+Cuando te quedas mirando un **actor interactuable** (nunca una pared: ShareAttention solo empieza
+con `LeaderFocusActor`), ella viene a tu lado a mirarlo contigo: a `JoinSideDistance` 160 de tu
+costado (siempre fuera de tu espacio personal) y `JoinBackOffset` 30 por detrás, del lado en que
+ya está, para no taparte. Si ya está a menos de `JoinNearEnough` 260 y lo ve, se queda y solo se
+gira. `Follow Leader` de ShareAttention: `bJoinLeaderToLook` on, `bComeToRest` off,
+`JoinFocusPoint ← LeaderFocusPoint`. El sitio se reaplica cada tick (el código de asentarse lo
+borraría hasta 2,5 s de quieto). Web: igual, interruptor "...and comes to your side" en el panel
+(Push lo manda, con `bComeToRest` contrario). Web: desde ~11 m termina a 1,96 m de ti.
+Juego (`scenario_sharefar`, `battery_join.txt`, 0 fallos): `JOIN: coming to your right ... 816
+away` → `already beside you (215)`; mirando una pared, ningún JOIN.
+Copia previa del asset: `Backups/ST_Companion_2026-11-28_1730_antes-acercarse.uasset`.
+
+### Siempre donde puedas verla, y sin quedarse tras un muro (28-11, noche)
+
+Tres cosas vistas en la web (capturas del diseñador) y en el juego:
+
+1. **Se quedaba detrás de un muro** sin llegar a su sitio junto a ti: el arranque compara la
+   distancia en línea recta, y un sitio justo al otro lado del muro "ya estaba alcanzado". Ahora,
+   con un muro entre ella y su sitio, cuenta la longitud del camino real (`GoalPathLength`,
+   `GetPathLength` dos veces por segundo). Web: igual (y sigue la ruta, no apunta al muro).
+2. **Al ir y volver sin avanzar** (12 m de un jugador quieto con 33 m de camino, `run_wall_sharefar`):
+   con el camino real mucho más largo que la recta (más de 1,3 veces + 2 m) ya no tira hacia el
+   punto más lejano en línea recta (un callejón sin salida); sigue la ruta. Es la "patología vieja"
+   de atascos del punto 4 de Pendiente, al menos este caso.
+3. **Siempre donde la puedas ver si te giras** (no hace falta en pantalla): cualquier sitio al que
+   va - junto a algo que investiga o para mirar contigo - necesita un pasillo libre desde donde
+   estás hasta ella (tres rayos, 35 cm a cada lado, no uno fino); si no, prueba otro: alrededor de
+   la cosa en 8 direcciones, o a tu lado y luego más adelante (90, 60, 40, 25° de tu línea a la
+   cosa). Puede estar detrás de ti. Lo que investiga, también cualquier cosa que verías al girarte.
+   Parámetros (180 = todo alrededor; bajarlos la deja en pantalla): `LeaderViewHalfAngle`,
+   `StandViewHalfAngle`/`StandViewClearance` (Wander), `JoinViewHalfAngle`/`JoinViewClearance`
+   (Follow Leader). Panel de la web: "Wherever she goes, you can see her by turning".
+
+`sim-check` añade el caso del muro ("a wall between you") y dice si la ves al final; su contador
+de visitas contaba de más (el reloj de espera al pasar por cero) y está corregido.
+
+4. **Iba y venía al mirar contigo** (`run_turn_patrol`: 19 veces "viene a mirar" en 2,5 min):
+   llegaba a su sitio, se alejaba 3 m y volvía. ShareAttention se reinicia cada 3-6 s y elegía sitio
+   de nuevo, y de camino seguía un punto "alcanzable en línea recta" que se quedaba viejo junto a una
+   esquina. Ahora el sitio se guarda en el controlador (`SetJoinSpot`/`GetJoinSpot`: mismo sitio si
+   sigues en el mismo lugar mirando lo mismo) y hacia un sitio propio con algo en medio va siempre
+   por la ruta. Resultado (`battery_keep.txt`): una sola vez por cosa, **0 fallos** en 4 partidas.
+
+Analizador: nueva comprobación "viene a mirar contigo como mucho 6 veces"; "nunca dos veces la misma
+cosa" cuenta ahora las cosas a las que llegó (una elegida e interrumpida puede volver a elegirse);
+el ángulo de vista vale 180 por defecto, como en el juego.
+
 **No implementado (necesita assets):** pequeños movimientos (cambiar el peso, cruzar los brazos),
 apoyarse o sentarse (animaciones y puntos en el nivel), comentar según cómo te mueves (voces),
 sincronizar el paso (Animation Blueprint), guiar hacia un sitio (no hay momento en el juego en

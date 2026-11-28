@@ -150,6 +150,54 @@ float AViperCompanionAIController::GetTimeSinceLastIdleBreak() const
 	return static_cast<float>(GetWorldTime() - LastIdleBreakTime);
 }
 
+void AViperCompanionAIController::MarkExamined(AActor* InActor)
+{
+	if (!InActor)
+	{
+		return;
+	}
+	// Forget the stale ones while here, so the map does not grow over a long session.
+	const double Now = GetWorldTime();
+	for (auto It = ExaminedAt.CreateIterator(); It; ++It)
+	{
+		if (!It->Key.IsValid() || Now - It->Value > ExaminedMemoryTime)
+		{
+			It.RemoveCurrent();
+		}
+	}
+	ExaminedAt.Add(InActor, Now);
+	++ExaminedRevision;
+}
+
+void AViperCompanionAIController::MarkNoticed(AActor* InActor)
+{
+	if (!InActor)
+	{
+		return;
+	}
+	const double Now = GetWorldTime();
+	for (auto It = NoticedAt.CreateIterator(); It; ++It)
+	{
+		if (!It->Key.IsValid() || Now - It->Value > NoticedMemoryTime)
+		{
+			It.RemoveCurrent();
+		}
+	}
+	NoticedAt.Add(InActor, Now);
+}
+
+bool AViperCompanionAIController::WasNoticedRecently(const AActor* InActor) const
+{
+	const double* When = InActor ? NoticedAt.Find(TWeakObjectPtr<AActor>(const_cast<AActor*>(InActor))) : nullptr;
+	return When && GetWorldTime() - *When <= NoticedMemoryTime;
+}
+
+bool AViperCompanionAIController::WasExaminedRecently(const AActor* InActor) const
+{
+	const double* When = InActor ? ExaminedAt.Find(TWeakObjectPtr<AActor>(const_cast<AActor*>(InActor))) : nullptr;
+	return When && GetWorldTime() - *When <= ExaminedMemoryTime;
+}
+
 void AViperCompanionAIController::UpdateStayingPut(const FVector& LeaderLocation, float LoiterRadius, float DeltaTime)
 {
 	if (LoiterRadius <= 0.f)

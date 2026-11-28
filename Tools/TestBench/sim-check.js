@@ -60,7 +60,7 @@ const run = new Function(src + "\n;return { P, comp, leader, metrics, stepLeader
   " updateLeaderAttention, resetSim, V, len, dist," +
   " setDrive(m){ driveMode = m; }, setLook(v){ lookAtCompanion = v; }, setLookClue(v){ lookAtClue = v; }," +
   " setMouse(x, y){ mouseWorld = (x === null) ? null : V(x, y); }, now(){ return simTime; }," +
-  " applyMap, setLeaderSpeed(v){ leaderWalkSpeed = v; } };");
+  " applyMap, companionConfig, leaderSees, leaderSeesHer, setLeaderSpeed(v){ leaderWalkSpeed = v; } };");
 const sim = run();
 
 /**
@@ -69,6 +69,12 @@ const sim = run();
  * express before, and it is the whole point of the second area.
  */
 const OPEN_MAP = { route: [[300, 1500], [2700, 1500]], obstacles: [], props: [] };
+// The same field with three things to look at near where you stop: with nothing to examine she
+// no longer roams at all, so the RoamArea phases need something there.
+// The case from the browser screenshot: she is the far side of a wall from the spot beside you.
+const WALL_MAP = { route: [[600, 1000], [2000, 1000]], obstacles: [[700, 820, 40, 380]], props: [[330, 760]] };
+const ROOM_MAP = { route: [[300, 1500], [2700, 1500]], obstacles: [],
+                   props: [[700, 1250], [620, 1820], [950, 1600]] };
 // Walls 60 thick at y 640 and y 980: 220 cm free between them (y 760-980), from x 200 to x 2600.
 const CORRIDOR_MAP = { route: [[300, 870], [2500, 870]],
                        obstacles: [[200, 700, 2400, 60], [200, 980, 2400, 60]], props: [] };
@@ -87,6 +93,17 @@ function scenario() {
     // Shared attention: you study the nearest clue; she should stop and look at it too.
     { label: "you study a clue", secs: 10, drive: "stand", look: false,
       before: () => sim.setLookClue(true) },
+    // ...and from across the room: she should come to your side to look at it with you.
+    { label: "you study a clue, she is far off", secs: 12, drive: "stand", look: false, shareFar: true,
+      before: () => { sim.setLookClue(false); sim.applyMap(ROOM_MAP); sim.P.RoamIdleTime = 999;
+                      sim.comp.p = sim.V(sim.leader.p.x + 900, sim.leader.p.y + 600); sim.comp.v = sim.V(0, 0);
+                      sim.setLookClue(true); } },
+    { label: "you study a clue, a wall between you", secs: 10, drive: "stand", look: false, shareFar: true,
+      before: () => { sim.setLookClue(false); sim.applyMap(WALL_MAP); sim.P.RoamIdleTime = 999;
+                      sim.leader.p = sim.V(600, 1000); sim.comp.p = sim.V(820, 1000); sim.comp.v = sim.V(0, 0);
+                      sim.setLookClue(true); } },
+    { label: "...back to the ordinary map", secs: 1, drive: "stand", look: false,
+      before: () => { sim.setLookClue(false); sim.applyMap(sim.DEFAULT_MAP || ROOM_MAP); sim.P.RoamIdleTime = 8; } },
     { label: "...and look away from it", secs: 4, drive: "stand", look: false,
       before: () => sim.setLookClue(false) },
 
@@ -134,13 +151,19 @@ function scenario() {
         sim.setMouse(2500, 1500);
       } },
 
+    // A long wait somewhere with three things to look at: each once, then she stays with you.
+    { label: "you wait 60 s by three things", secs: 60, drive: "stand", look: false,
+      before: () => { sim.applyMap(ROOM_MAP); sim.P.RoamIdleTime = 8; sim.setLeaderSpeed(300); } },
+
     // RoamArea against the rest: does she drop it as soon as you head off, and does she get out
     // of your way while she is still at it?
     { label: "open field, stand till she roams", secs: 14, drive: "stand", look: false,
-      before: () => { sim.applyMap(OPEN_MAP); sim.P.RoamIdleTime = 8; sim.setLeaderSpeed(300); } },
+      before: () => { sim.applyMap(ROOM_MAP); sim.P.RoamIdleTime = 8; sim.setLeaderSpeed(300); } },
     { label: "you walk off while she roams", secs: 5, drive: "mouse", look: false,
       before: () => sim.setMouse(sim.leader.p.x + 1800, sim.leader.p.y) },
-    { label: "stand till she roams again", secs: 14, drive: "stand", look: false },
+    // Back in the room, afresh: you walked away from its three things, so there is nothing near you.
+    { label: "stand till she roams again", secs: 14, drive: "stand", look: false,
+      before: () => sim.applyMap(ROOM_MAP) },
     { label: "you walk at her while she roams", secs: 3, drive: "mouse", look: false, walkAt: true,
       before: () => {
         // She is put 250 ahead of you, inside the loitering circle, so it is the Wander task
@@ -162,7 +185,9 @@ function scenario() {
       react: sim.comp.reactLog.length, breaks: sim.comp.gazeBreaks, holds: sim.comp.gazeHolds.length,
       leads: sim.comp.gazeLeads, asides: sim.comp.stepAsides,
       cone: sim.comp.spotRejects.cone, narrow: sim.comp.spotRejects.narrow,
+      head: Object.assign({}, sim.comp.headLog),
     };
+    let headTime = {};
     let besideTime = 0, behindTime = 0, shapeTime = 0;
     const walkAtFrom = { x: sim.comp.p.x, y: sim.comp.p.y };
     let walkAtDone = null;
@@ -177,23 +202,37 @@ function scenario() {
     const roamingAtStart = sim.comp.roaming;
     const startedFrom = { x: sim.leader.p.x, y: sim.leader.p.y };
     let leftRoam = null;
+    const visits = [];
+    let picksSeen = 0, picksUnseen = 0;
     for (let i = 0; i < Math.round(phase.secs / DT); i++) {
       if (phase.during) phase.during(i * DT, home);
       sim.stepLeader(DT);
       sim.updateLeaderAttention(DT);
       sim.stepCompanion(DT);
       seen[sim.comp.mode] = (seen[sim.comp.mode] || 0) + DT;
+      if (sim.comp.mode === "follow" && sim.comp.head) headTime[sim.comp.head.kind] = (headTime[sim.comp.head.kind] || 0) + DT;
       if (roamingAtStart && !leftRoam && !sim.comp.roaming) {
         leftRoam = { t: i * DT, d: sim.dist(sim.leader.p, startedFrom) };
       }
       moved += Math.hypot(sim.comp.p.x - prev.x, sim.comp.p.y - prev.y);
       prev = { x: sim.comp.p.x, y: sim.comp.p.y };
-      if (sim.comp.roamDwell > prevDwell + 1e-9) arrivals++;
+      // An arrival is the Wander task's: other states reuse the dwell clock (an idle break entering
+      // looked like a second visit to the same thing).
+      if (sim.comp.roamDwell > prevDwell + 0.05 && (sim.comp.mode === "roam" || sim.comp.mode === "wander")) {
+        arrivals++;
+        if (sim.comp.lastProp) visits.push(sim.comp.lastProp);
+      }
       prevDwell = sim.comp.roamDwell;
 
       // A fresh roam target: did it come from something examinable, or from open ground?
       if (sim.comp.roamTarget && sim.comp.roamTarget !== prevTarget) {
         if (sim.comp.lastProp) onProp++; else onGround++;
+        // Was it somewhere you could see when she chose it? (only meaningful for RoamArea)
+        if (sim.comp.mode === "roam") {
+          const t = sim.comp.roamTarget;
+          const sees = (pt) => Math.abs(((Math.atan2(pt.y - sim.leader.p.y, pt.x - sim.leader.p.x) * 180 / Math.PI - sim.leader.lookYaw) % 360 + 540) % 360 - 180) <= sim.P.RoamViewHalfAngle;
+          if (sees(t.p) && (!t.prop || sees(t.prop))) picksSeen++; else picksUnseen++;
+        }
       }
       prevTarget = sim.comp.roamTarget;
 
@@ -252,6 +291,16 @@ function scenario() {
       extra.push(`beside ${(100 * besideTime / shapeTime).toFixed(0)}% / behind ${(100 * behindTime / shapeTime).toFixed(0)}%` +
                  ` (slot ${sim.comp.formAngle.toFixed(0)}deg at ${sim.comp.formDist.toFixed(0)})`);
     }
+    const heads = Object.keys(sim.comp.headLog).filter(k => sim.comp.headLog[k] > (base.head[k] || 0))
+      .map(k => `${k} ${sim.comp.headLog[k] - (base.head[k] || 0)}x`);
+    const followT = Object.values(headTime).reduce((a, b) => a + b, 0);
+    if (followT > 1) extra.push(`head: ahead ${(100 * (headTime.ahead || 0) / followT).toFixed(0)}%, on you ${(100 * ((headTime["check-in"] || 0) + (headTime.approach || 0) + (headTime["found again"] || 0)) / followT).toFixed(0)}%` + (heads.length ? ` [${heads.join(", ")}]` : ""));
+    if (phase.shareFar || phase.label === "you study a clue") {
+      extra.push(`ends ${sim.dist(sim.comp.p, sim.leader.p).toFixed(0)} from you` + (sim.comp.joinSpot ? `, joined at ${sim.dist(sim.comp.joinSpot, sim.leader.p).toFixed(0)}` : ", no join")
+                 + `, you can see her: ${sim.leaderSeesHer(sim.comp.p) ? "yes" : "NO"}`);
+    }
+    if (picksSeen || picksUnseen) extra.push(`picked in your view ${picksSeen}, outside ${picksUnseen}`);
+    if (visits.length) extra.push(`looked at ${visits.length} things, ${new Set(visits).size} different`);
     if (leftRoam) extra.push(`stopped roaming after ${leftRoam.t.toFixed(2)}s, you ${leftRoam.d.toFixed(0)} away`);
     if (phase.walkAt) {
       extra.push(`stepped aside ${sim.comp.stepAsides - base.asides}x` + (walkAtDone
@@ -273,6 +322,12 @@ for (const arg of process.argv.slice(3)) {
 
 // Overrides are applied before this, so a scenario run can be compared with one parameter moved -
 // which is the only way to tell "she walked to the places she chose" from "she followed me".
+// The configuration Push to Unreal would send, with the overrides above applied.
+if (process.argv[2] === "config") {
+  console.log(JSON.stringify(sim.companionConfig(), null, 2));
+  process.exit(0);
+}
+
 if (process.argv[2] === "scenario") {
   scenario();
   process.exit(0);

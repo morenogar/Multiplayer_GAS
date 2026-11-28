@@ -111,6 +111,61 @@ public:
 	AActor* GetLastExamined() const { return LastExamined.Get(); }
 	void SetLastExamined(AActor* InActor) { LastExamined = InActor; }
 
+	/**
+	 * Everything she has looked at, and when. A person who has looked at a thing does not go back to
+	 * it a minute later, and going round the same two or three things over and over is what made
+	 * her read as a guard on patrol rather than someone curious.
+	 */
+	void MarkExamined(AActor* InActor);
+
+	/** True if she examined this within ExaminedMemoryTime. */
+	bool WasExaminedRecently(const AActor* InActor) const;
+
+	/**
+	 * Things she glanced at in passing. Separate from examined: a glance on the way past is not
+	 * having looked at something properly, so it does not stop her going over later - it only stops
+	 * her head snapping to the same thing every time she walks by it.
+	 */
+	void MarkNoticed(AActor* InActor);
+	bool WasNoticedRecently(const AActor* InActor) const;
+
+	UPROPERTY(EditAnywhere, Category = "Viper|Companion")
+	float NoticedMemoryTime = 90.f;
+
+	/**
+	 * Investigating found nowhere to go although something was counted (in the leader's way, the
+	 * stand spot out of sight...): hold it off for a moment, so the tree does not pick the state and
+	 * fail it again every frame. The evaluator reports nothing to examine while this holds.
+	 */
+	void BlockInvestigating(float Seconds) { InvestigateBlockedUntil = GetWorldTime() + Seconds; }
+	bool IsInvestigatingBlocked() const { return GetWorldTime() < InvestigateBlockedUntil; }
+
+	/**
+	 * The spot she chose to look at something with the leader, and for which leader position and
+	 * thing. ShareAttention is re-entered every few seconds (its idle-break task finishes), and
+	 * choosing afresh each time had her walk off and back between two spots.
+	 */
+	void SetJoinSpot(const FVector& Spot, const FVector& LeaderAt, const FVector& Focus)
+	{
+		JoinSpot = Spot; JoinLeaderAt = LeaderAt; JoinFocus = Focus; bHasJoinSpot = true;
+	}
+	bool GetJoinSpot(const FVector& LeaderAt, const FVector& Focus, FVector& OutSpot) const
+	{
+		if (!bHasJoinSpot || FVector::Dist2D(LeaderAt, JoinLeaderAt) > 60.f || FVector::Dist(Focus, JoinFocus) > 60.f)
+		{
+			return false;
+		}
+		OutSpot = JoinSpot;
+		return true;
+	}
+
+	/** Goes up every time something is marked examined, so readers know to count again at once. */
+	int32 GetExaminedRevision() const { return ExaminedRevision; }
+
+	/** How long she remembers having examined something. */
+	UPROPERTY(EditAnywhere, Category = "Viper|Companion")
+	float ExaminedMemoryTime = 120.f;
+
 	/***********************************************************************/
 	/*                        STANDING SOMEWHERE                           */
 	/***********************************************************************/
@@ -187,6 +242,17 @@ private:
 	int32 FormationSide = 1;
 
 	TWeakObjectPtr<AActor> LastExamined;
+
+	TMap<TWeakObjectPtr<AActor>, double> ExaminedAt;
+	int32 ExaminedRevision = 0;
+	double InvestigateBlockedUntil = -1.0;
+
+	FVector JoinSpot = FVector::ZeroVector;
+	FVector JoinLeaderAt = FVector::ZeroVector;
+	FVector JoinFocus = FVector::ZeroVector;
+	bool bHasJoinSpot = false;
+
+	TMap<TWeakObjectPtr<AActor>, double> NoticedAt;
 
 	FVector LeaderStandAnchor = FVector::ZeroVector;
 	bool bStandAnchorValid = false;

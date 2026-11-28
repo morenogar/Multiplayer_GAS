@@ -206,6 +206,54 @@ class ViperStateTreeTools(unreal.ToolsetDefinition):
 
     @toolset_registry.tool_call
     @staticmethod
+    def remove_task(asset_path: str, state_path: str, task_index: int) -> str:
+        """Removes a state's task (by index, as describe_state_tree lists them) and its bindings.
+
+        Args:
+            asset_path: The StateTree asset.
+            state_path: e.g. Root/Follow/WalkWithYou.
+            task_index: Index of the task in the state's task list.
+
+        Returns:
+            What was removed, or an ERROR line.
+        """
+        return _library().remove_task(_tree(asset_path), state_path, task_index)
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def set_state_enabled(asset_path: str, state_path: str, enabled: bool) -> str:
+        """Switches a state on or off. A disabled state is never selected but stays in the asset.
+
+        Args:
+            asset_path: The StateTree asset.
+            state_path: e.g. Root/Follow/WanderOff.
+            enabled: True to enable, False to disable.
+
+        Returns:
+            What changed, or an ERROR line.
+        """
+        return _library().set_state_enabled(_tree(asset_path), state_path, enabled)
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def set_node_property(asset_path: str, state_path: str, node_kind: str, node_index: int, property_name: str, value_text: str) -> str:
+        """Sets one property of a node's instance data from text, as the details panel would.
+
+        Args:
+            asset_path: The StateTree asset.
+            state_path: e.g. Root/Follow/RoamArea.
+            node_kind: Condition, Task or Transition[N].
+            node_index: Index of the node in that list.
+            property_name: The C++ property name, e.g. DwellTime.
+            value_text: The value as text, e.g. 3.0 or True.
+
+        Returns:
+            Old and new value, or an ERROR line.
+        """
+        return _library().set_node_property(_tree(asset_path), state_path, node_kind, node_index, property_name, value_text)
+
+    @toolset_registry.tool_call
+    @staticmethod
     def compile_state_tree(asset_path: str = DEFAULT_TREE) -> str:
         """Compiles the StateTree and returns the compiler's messages. Does not save.
 

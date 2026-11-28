@@ -13,6 +13,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "NavigationSystem.h"
+#include "NavigationData.h"
 #include "StateTreeExecutionContext.h"
 #include "HAL/IConsoleManager.h"
 
@@ -372,6 +373,96 @@ namespace ViperCompanionStateTree
 			Width += NavSystem->NavigationRaycast(World, Point, End, Hit) ? FVector::Dist2D(Point, Hit) : MaxReach;
 		}
 		return Width;
+	}
+
+	/**
+	 * Where the leader sees from and which way: the camera, as the player sees it (see the evaluator
+	 * for why the camera and not the head, and why not GetActorEyesViewPoint).
+	 */
+	static void GetLeaderViewPoint(const APawn& Leader, FVector& OutEyes, FRotator& OutRotation)
+	{
+		if (AController* LeaderController = Leader.GetController())
+		{
+			LeaderController->GetPlayerViewPoint(OutEyes, OutRotation);
+		}
+		else
+		{
+			OutEyes = Leader.GetPawnViewLocation();
+			OutRotation = Leader.GetViewRotation();
+		}
+	}
+
+	/**
+	 * True when the leader can see Point: inside HalfAngle of where their camera points (flat, so
+	 * looking down at the floor still counts) and nothing in the way. Target, when given, is the
+	 * thing being looked for: hitting it is seeing it.
+	 */
+	static bool LeaderCanSee(const APawn& Leader, const FVector& Eyes, const FRotator& ViewRotation,
+		const FVector& Point, float HalfAngle, const AActor* Companion, const AActor* Target)
+	{
+		const FVector To = (Point - Eyes).GetSafeNormal2D();
+		const FVector View = ViewRotation.Vector().GetSafeNormal2D();
+		if (To.IsNearlyZero() || View.IsNearlyZero())
+		{
+			return true;
+		}
+		const float Angle = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(To, View), -1.f, 1.f)));
+		if (Angle > HalfAngle)
+		{
+			return false;
+		}
+		UWorld* World = Leader.GetWorld();
+		if (!World)
+		{
+			return true;
+		}
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(ViperLeaderCanSee), false, &Leader);
+		if (Companion)
+		{
+			Params.AddIgnoredActor(Companion);
+		}
+		FHitResult Hit;
+		const bool bBlocked = World->LineTraceSingleByChannel(Hit, Eyes, Point, ECC_Visibility, Params)
+			&& (!Target || Hit.GetActor() != Target);
+		return !bBlocked;
+	}
+
+	/**
+	 * True when the leader can see someone standing at Spot: on their screen (HalfAngle of where the
+	 * camera points) and a clear way from the camera to her chest - three rays, the middle one and
+	 * one Clearance either side, so a wall that the middle ray just grazes still counts as in the way.
+	 */
+	static bool LeaderCanSeeStanding(const APawn& Leader, const FVector& Eyes, const FRotator& ViewRotation,
+		const FVector& Spot, float HalfAngle, float Clearance, const AActor* Companion, const AActor* AlsoIgnore)
+	{
+		const FVector Chest = Spot + FVector(0.f, 0.f, 100.f);
+		if (!LeaderCanSee(Leader, Eyes, ViewRotation, Chest, HalfAngle, Companion, AlsoIgnore))
+		{
+			return false;
+		}
+		UWorld* World = Leader.GetWorld();
+		if (!World || Clearance <= 0.f)
+		{
+			return true;
+		}
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(ViperLeaderSeesStanding), false, &Leader);
+		if (Companion)
+		{
+			Params.AddIgnoredActor(Companion);
+		}
+		if (AlsoIgnore)
+		{
+			Params.AddIgnoredActor(AlsoIgnore);
+		}
+		const FVector Across = FVector::CrossProduct(FVector::UpVector, (Chest - Eyes).GetSafeNormal2D()) * Clearance;
+		for (const float Side : { 1.f, -1.f })
+		{
+			if (World->LineTraceTestByChannel(Eyes, Chest + Across * Side, ECC_Visibility, Params))
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/** True when Point lies inside the cone ahead of the leader, within Length of them. */
@@ -877,6 +968,41 @@ namespace ViperCompanionStateTree
 
 		Data.DistanceLeaderFromAnchor = FVector::Dist2D(LeaderLocationNow, Data.LeaderAnchor);
 
+		// What there is round here that she has not looked at yet. A fact, not a decision: the tree
+		// gates investigating on it, so with nothing new she stays with the leader.
+		// Counted again at once when she has just marked something, or for up to half a second the
+		// tree is told there is still something to examine and keeps choosing a state that fails.
+		Data.FindCheckCountdown -= DeltaTime;
+		if (Data.FindCheckCountdown <= 0.f || Data.LastExaminedRevision != Controller->GetExaminedRevision())
+		{
+			Data.FindCheckCountdown = 0.5f;
+			Data.LastExaminedRevision = Controller->GetExaminedRevision();
+			Data.NumThingsToExamine = 0;
+			if (Data.FindSearchRadius > 0.f && Data.bAnchorValid)
+			{
+				TArray<AActor*> Finds;
+				ViperCompanionStateTree::GatherFinds(Pawn->GetWorld(), Data.LeaderAnchor, Data.FindSearchRadius,
+					Pawn, LeaderPawn, Finds);
+				FVector ViewEyes;
+				FRotator ViewRotation;
+				ViperCompanionStateTree::GetLeaderViewPoint(*LeaderPawn, ViewEyes, ViewRotation);
+				for (const AActor* Find : Finds)
+				{
+					if (Controller->WasExaminedRecently(Find))
+					{
+						continue;
+					}
+					if (Data.bOnlyFindsInLeaderView && !ViperCompanionStateTree::LeaderCanSee(*LeaderPawn, ViewEyes,
+							ViewRotation, Find->GetActorLocation(), Data.LeaderViewHalfAngle, Pawn, Find))
+					{
+						continue;
+					}
+					++Data.NumThingsToExamine;
+				}
+			}
+		}
+		Data.bHasThingToExamine = Data.NumThingsToExamine > 0 && !Controller->IsInvestigatingBlocked();
+
 		// One row per sample with the whole pair on it, so a run can be replayed outside the engine:
 		// the browser tuner reads exactly these columns. Everything here is already computed above.
 		if (ViperCompanionStateTree::ShouldSampleCsv(Data.CsvCountdown, DeltaTime))
@@ -908,7 +1034,7 @@ namespace ViperCompanionStateTree
 		{
 			UE_LOG(LogViperCompanion, Log,
 				TEXT("facts | stance=%s dist=%.0f leaderSpd=%.0f moving=%d | aim=%d err=%.1f thr=%.1f | los=%d speaking=%d sinceBreak=%.1f rnd=%.2f")
-				TEXT(" | looked=%.1f notices=%d stayingPut=%.1f fromAnchor=%.0f settled=%d | focus=%.1f studying=%d on=%s"),
+				TEXT(" | looked=%.1f notices=%d stayingPut=%.1f fromAnchor=%.0f settled=%d toExamine=%d | focus=%.1f studying=%d on=%s"),
 				Data.Stance == EViperCompanionStance::Follow ? TEXT("Follow") : TEXT("Hold"),
 				Data.DistanceToLeader, Data.LeaderSpeed, Data.bLeaderIsMoving ? 1 : 0,
 				Data.bLeaderLooksAtMe ? 1 : 0, Data.LeaderAimErrorDegrees, Data.EyeContactThresholdDegrees,
@@ -916,6 +1042,7 @@ namespace ViperCompanionStateTree
 				Data.TimeSinceLastIdleBreak, Data.RandomValue,
 				Data.TimeLookedAt, Data.bLeaderNoticesMe ? 1 : 0,
 				Data.TimeLeaderStayingPut, Data.DistanceLeaderFromAnchor, Data.bLeaderSettled ? 1 : 0,
+				Data.NumThingsToExamine,
 				Data.TimeLeaderFocused, Data.bLeaderStudying ? 1 : 0,
 				Data.LeaderFocusActor ? *Data.LeaderFocusActor->GetName() : (Data.bFocusValid ? TEXT("point") : TEXT("-")));
 		}
@@ -934,6 +1061,245 @@ void FViperCompanionEvaluator::TreeStart(FStateTreeExecutionContext& Context) co
 void FViperCompanionEvaluator::Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const
 {
 	ViperCompanionStateTree::UpdateEvaluatorData(Context.GetInstanceData(*this), DeltaTime);
+}
+
+/***********************************************************************/
+/*                    FOLLOW LEADER: WALKING GAZE                      */
+/***********************************************************************/
+
+namespace ViperCompanionStateTree
+{
+	enum class EWalkingGaze : int32
+	{
+		Ahead = 0,        // nothing in particular: head free, looking where she goes
+		Corner = 1,       // round the next corner of her path, before she takes it
+		CheckIn = 2,      // a glance at the leader
+		Passing = 3,      // something she walks past
+		Approach = 4,     // the leader coming towards her
+		FoundAgain = 5,   // the leader back in sight after she lost them
+		Search = 6,       // after the leader, to where she last saw them
+	};
+
+	static float RandIn(const FVector2D& Range)
+	{
+		return FMath::FRandRange(FMath::Min(Range.X, Range.Y), FMath::Max(Range.X, Range.Y));
+	}
+
+	/** Degrees between where she faces and the direction to Point, flat. */
+	static float AngleFromFacing(const APawn& Pawn, const FVector& Point)
+	{
+		const FVector To = (Point - Pawn.GetActorLocation()).GetSafeNormal2D();
+		const FVector Facing = Pawn.GetActorForwardVector().GetSafeNormal2D();
+		return FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(To, Facing), -1.f, 1.f)));
+	}
+
+	/**
+	 * The point round the next corner of her path, if a sharp enough corner is close. Only while
+	 * the task is following a navmesh path: steering straight at the leader has no corners.
+	 */
+	static bool FindCornerLook(const AAIController& Controller, const APawn& Pawn, float LookDistance,
+		float MinTurn, FVector& OutPoint)
+	{
+		const UPathFollowingComponent* PathFollowing = Controller.GetPathFollowingComponent();
+		if (!PathFollowing || PathFollowing->GetStatus() != EPathFollowingStatus::Moving)
+		{
+			return false;
+		}
+		const FNavPathSharedPtr Path = PathFollowing->GetPath();
+		if (!Path.IsValid())
+		{
+			return false;
+		}
+		const TArray<FNavPathPoint>& Points = Path->GetPathPoints();
+		const int32 Next = static_cast<int32>(PathFollowing->GetCurrentPathIndex()) + 1;
+		if (!Points.IsValidIndex(Next) || !Points.IsValidIndex(Next + 1))
+		{
+			return false;
+		}
+		const FVector Corner = Points[Next].Location;
+		if (FVector::Dist2D(Pawn.GetActorLocation(), Corner) > LookDistance)
+		{
+			return false;
+		}
+		const FVector In = (Corner - Pawn.GetActorLocation()).GetSafeNormal2D();
+		const FVector Out = (Points[Next + 1].Location - Corner).GetSafeNormal2D();
+		const float Turn = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(In, Out), -1.f, 1.f)));
+		if (Turn < MinTurn)
+		{
+			return false;
+		}
+		const float Along = FMath::Min(250.f, FVector::Dist2D(Corner, Points[Next + 1].Location));
+		OutPoint = Corner + Out * Along;
+		return true;
+	}
+
+	/**
+	 * Picks what her head does this frame while the follow task runs. Highest first: after a leader
+	 * she has lost, the leader coming at her, the leader back in sight, something she walks past, a
+	 * glance at the leader, the corner ahead. A glance, once started, runs its course unless
+	 * something higher comes along; the continuous ones (search, approach, corner) last only while
+	 * their reason does.
+	 */
+	static void UpdateWalkingGaze(FViperFollowLeaderTaskInstanceData& Data, AAIController& Controller,
+		APawn& Pawn, float DeltaTime)
+	{
+		AViperCompanionCharacter* Companion = GetCompanionCharacter(&Controller);
+		AActor* Leader = Data.Leader;
+		if (!Companion || !Leader)
+		{
+			return;
+		}
+		AViperCompanionAIController* CompanionController = Cast<AViperCompanionAIController>(&Controller);
+
+		const FVector PawnLocation = Pawn.GetActorLocation();
+		const FVector LeaderLocation = Leader->GetActorLocation();
+		const FVector LeaderVelocity = Leader->GetVelocity();
+		const float LeaderSpeed = LeaderVelocity.Size2D();
+		const float SheSpeed = Pawn.GetVelocity().Size2D();
+		const bool bBothStanding = LeaderSpeed <= Data.KeepWalkingLeaderSpeed && SheSpeed < 40.f;
+		const float Distance = FVector::Dist2D(PawnLocation, LeaderLocation);
+
+		// Line of sight is a trace: five times a second is plenty for a head.
+		Data.GazeScanCountdown -= DeltaTime;
+		const bool bScan = Data.GazeScanCountdown <= 0.f;
+		if (bScan)
+		{
+			Data.GazeScanCountdown = 0.2f;
+			const bool bWasInSight = Data.bLeaderInSight;
+			Data.bLeaderInSight = Controller.LineOfSightTo(Leader);
+			if (Data.bLeaderInSight)
+			{
+				Data.LastSeenLeaderLocation = LeaderLocation;
+				if (!bWasInSight && Data.SearchAfterLostSight > 0.f && Data.LostSightTime >= Data.SearchAfterLostSight
+					&& Data.FoundAgainGlanceTime > 0.f)
+				{
+					Data.GazeKind = static_cast<int32>(EWalkingGaze::FoundAgain);
+					Data.GazeTimeLeft = Data.FoundAgainGlanceTime;
+					Data.GazeActor = Leader;
+					Data.CheckInCountdown = RandIn(Data.CheckInIntervalWalking);
+					UE_CLOG(DebugLevel() > 0, LogViperCompanion, Log,
+						TEXT("gaze | FOUND you again after %.1fs out of sight"), Data.LostSightTime);
+				}
+				Data.LostSightTime = 0.f;
+			}
+		}
+		if (!Data.bLeaderInSight)
+		{
+			Data.LostSightTime += DeltaTime;
+		}
+
+		Data.GazeTimeLeft -= DeltaTime;
+		Data.CheckInCountdown -= DeltaTime;
+		int32 Want = Data.GazeTimeLeft > 0.f ? Data.GazeKind : static_cast<int32>(EWalkingGaze::Ahead);
+
+		// Continuous reasons first, highest priority.
+		if (Data.SearchAfterLostSight > 0.f && Data.LostSightTime >= Data.SearchAfterLostSight)
+		{
+			if (Want != static_cast<int32>(EWalkingGaze::Search))
+			{
+				UE_CLOG(DebugLevel() > 0, LogViperCompanion, Log, TEXT("gaze | SEARCH: lost sight of you, looking where you were"));
+			}
+			Want = static_cast<int32>(EWalkingGaze::Search);
+			Data.GazeLocation = Data.LastSeenLeaderLocation + FVector(0.f, 0.f, Pawn.BaseEyeHeight);
+			Data.GazeTimeLeft = 0.25f;
+		}
+		else if (Want < static_cast<int32>(EWalkingGaze::Approach) && Data.ApproachGlanceDistance > 0.f
+			&& LeaderSpeed > 60.f && Distance <= Data.ApproachGlanceDistance && Data.bLeaderInSight
+			&& InLeaderPathCone(LeaderLocation, LeaderVelocity.GetSafeNormal2D(), PawnLocation,
+				Data.LeaderPathConeAngle, Data.ApproachGlanceDistance))
+		{
+			UE_CLOG(DebugLevel() > 0, LogViperCompanion, Log, TEXT("gaze | APPROACH: you are walking at her from %.0f"), Distance);
+			Want = static_cast<int32>(EWalkingGaze::Approach);
+			Data.GazeActor = Leader;
+			Data.GazeTimeLeft = 0.6f;
+		}
+
+		// Something she walks past that she has not looked at.
+		if (Want < static_cast<int32>(EWalkingGaze::Passing) && bScan && SheSpeed > 60.f
+			&& Data.PassingGlanceDistance > 0.f && CompanionController)
+		{
+			TArray<AActor*> Finds;
+			GatherFinds(Pawn.GetWorld(), PawnLocation, Data.PassingGlanceDistance, &Pawn, Leader, Finds);
+			const FVector Heading = Pawn.GetVelocity().GetSafeNormal2D();
+			for (AActor* Find : Finds)
+			{
+				if (CompanionController->WasNoticedRecently(Find) || CompanionController->WasExaminedRecently(Find))
+				{
+					continue;
+				}
+				const FVector To = (Find->GetActorLocation() - PawnLocation).GetSafeNormal2D();
+				const float Off = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(To, Heading), -1.f, 1.f)));
+				if (Off > Data.PassingGlanceAngle || !Controller.LineOfSightTo(Find))
+				{
+					continue;
+				}
+				CompanionController->MarkNoticed(Find);
+				Want = static_cast<int32>(EWalkingGaze::Passing);
+				Data.GazeActor = Find;
+				Data.GazeTimeLeft = RandIn(Data.PassingGlanceTime);
+				UE_CLOG(DebugLevel() > 0, LogViperCompanion, Log,
+					TEXT("gaze | PASSING %s, %.0f off her way, for %.1fs"), *Find->GetName(), Off, Data.GazeTimeLeft);
+				break;
+			}
+		}
+
+		// A glance at the leader, when it is due and they are somewhere she can look without craning.
+		if (Want < static_cast<int32>(EWalkingGaze::CheckIn) && Data.CheckInCountdown <= 0.f)
+		{
+			Data.CheckInCountdown = RandIn(bBothStanding ? Data.CheckInIntervalStanding : Data.CheckInIntervalWalking);
+			if (Data.bLeaderInSight && Distance < 1200.f
+				&& AngleFromFacing(Pawn, LeaderLocation) <= Data.CheckInMaxAngle)
+			{
+				Want = static_cast<int32>(EWalkingGaze::CheckIn);
+				Data.GazeActor = Leader;
+				Data.GazeTimeLeft = RandIn(bBothStanding ? Data.CheckInDurationStanding : Data.CheckInDurationWalking);
+				UE_CLOG(DebugLevel() > 0, LogViperCompanion, Log,
+					TEXT("gaze | CHECK-IN on you for %.1fs (%s)"), Data.GazeTimeLeft, bBothStanding ? TEXT("standing") : TEXT("walking"));
+			}
+		}
+
+		// Into the corner ahead.
+		if (Want < static_cast<int32>(EWalkingGaze::Corner) && Data.CornerLookDistance > 0.f)
+		{
+			FVector CornerPoint;
+			if (FindCornerLook(Controller, Pawn, Data.CornerLookDistance, Data.CornerLookMinTurn, CornerPoint))
+			{
+				Want = static_cast<int32>(EWalkingGaze::Corner);
+				Data.GazeLocation = CornerPoint + FVector(0.f, 0.f, Pawn.BaseEyeHeight);
+				Data.GazeTimeLeft = 0.2f;
+			}
+		}
+
+		Data.GazeKind = Want;
+		switch (static_cast<EWalkingGaze>(Want))
+		{
+		case EWalkingGaze::CheckIn:
+		case EWalkingGaze::Approach:
+		case EWalkingGaze::FoundAgain:
+		case EWalkingGaze::Passing:
+			if (Data.GazeActor)
+			{
+				Companion->SetLookAtActor(Data.GazeActor, Want == static_cast<int32>(EWalkingGaze::Passing) ? 0.8f : 0.9f);
+				Data.bGazeOwned = true;
+				break;
+			}
+			// No actor left to look at: back to looking ahead.
+			Data.GazeKind = static_cast<int32>(EWalkingGaze::Ahead);
+			Companion->ClearLookAt();
+			break;
+		case EWalkingGaze::Search:
+		case EWalkingGaze::Corner:
+			Companion->SetLookAtLocation(Data.GazeLocation, Want == static_cast<int32>(EWalkingGaze::Search) ? 0.9f : 0.6f);
+			Data.bGazeOwned = true;
+			break;
+		default:
+			if (Data.bGazeOwned)
+			{
+				Companion->ClearLookAt();
+			}
+			break;
+		}
+	}
 }
 
 /***********************************************************************/
@@ -969,6 +1335,15 @@ EStateTreeRunStatus FViperFollowLeaderTask::EnterState(FStateTreeExecutionContex
 	Data.WidthCheckCountdown = 0.f;
 	Data.BlendedFormationAngle = -1.f;
 	Data.BlendedFormationDistance = -1.f;
+	Data.GazeKind = 0;
+	Data.GazeTimeLeft = 0.f;
+	Data.GazeActor = nullptr;
+	Data.CheckInCountdown = FMath::FRandRange(1.5f, 4.f);
+	Data.GazeScanCountdown = 0.f;
+	Data.LostSightTime = 0.f;
+	Data.bLeaderInSight = true;
+	Data.bGazeOwned = false;
+	Data.bJoinDecided = false;
 
 	// Enter already standing on the side it is actually walking on, or the first swap sweeps in from
 	// dead centre behind the leader for no reason.
@@ -997,6 +1372,33 @@ EStateTreeRunStatus FViperFollowLeaderTask::EnterState(FStateTreeExecutionContex
 	{
 		// Already moving and already slowing: the hysteresis must not wake it up again.
 		Data.bMoving = true;
+	}
+
+	// Fine where she is: the leader is standing and she is near enough, in sight and not in their
+	// way, so this is her spot now. A person who has stepped over to look at something stays there
+	// beside you afterwards; they do not walk back to where they stood before.
+	if (AViperCompanionAIController* SpotKeeper = Cast<AViperCompanionAIController>(Data.AIController))
+	{
+		const APawn* Pawn = Data.AIController->GetPawn();
+		const AActor* LeaderActor = Data.Leader;
+		if (LeaderActor && !Data.bComeToRest && Data.StayWhereSheIsDistance > 0.f && Data.SettleLoiterRadius > 0.f
+			&& LeaderActor->GetVelocity().Size2D() <= Data.KeepWalkingLeaderSpeed)
+		{
+			const FVector PawnLocation = Pawn->GetActorLocation();
+			const FVector LeaderLocation = LeaderActor->GetActorLocation();
+			const float Distance = FVector::Dist2D(PawnLocation, LeaderLocation);
+			const bool bInTheirWay = Data.LeaderPathConeLength > 0.f
+				&& ViperCompanionStateTree::InLeaderPathCone(LeaderLocation, LeaderActor->GetActorForwardVector(),
+					PawnLocation, Data.LeaderPathConeAngle, Data.LeaderPathConeLength);
+			if (Distance <= Data.StayWhereSheIsDistance && Distance >= Data.PersonalSpaceRadius
+				&& !bInTheirWay && Data.AIController->LineOfSightTo(LeaderActor))
+			{
+				SpotKeeper->SetPlantedSpot(PawnLocation);
+				SpotKeeper->ClearStandLook();
+				UE_CLOG(ViperCompanionStateTree::DebugLevel() > 0, LogViperCompanion, Log,
+					TEXT("follow | STAYS where she is, %.0f from them"), Distance);
+			}
+		}
 	}
 
 	Data.TraceCountdown = 0.f;
@@ -1033,6 +1435,11 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 	// Live tuning first, so everything below reads whatever was pushed in a moment ago rather than
 	// what the asset was compiled with.
 	ViperCompanionStateTree::ApplyTuning(Data, ViperCompanionStateTree::GetMovement(Controller));
+
+	if (Data.bWalkingGaze && !Data.bComeToRest)
+	{
+		ViperCompanionStateTree::UpdateWalkingGaze(Data, *Controller, *Pawn, DeltaTime);
+	}
 
 	// The values actually in force, dumped on the first tick rather than on entry: on entry the
 	// tuning above has not run yet, so the line reports the asset values and an A/B comparison
@@ -1254,6 +1661,128 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 		}
 	}
 
+	// Joining the leader to look at what they are studying. Decided once on entry: either she is
+	// close and can see it already, and stays, or she comes to their side - beside them and a step
+	// back, on her own side, so she does not cut in front of what they are looking at. The spot is
+	// kept as her planted spot, so the ordinary settling walk takes her there and stops her.
+	if (Data.bJoinLeaderToLook && SpotKeeper && !Data.JoinFocusPoint.IsNearlyZero()
+		&& Data.Leader->GetVelocity().Size2D() <= Data.KeepWalkingLeaderSpeed && !Data.bJoinDecided)
+	{
+		Data.bJoinDecided = true;
+		const FVector LeaderAt = Data.Leader->GetActorLocation();
+		const FVector PawnAt = Pawn->GetActorLocation();
+		const float FromLeader = FVector::Dist2D(PawnAt, LeaderAt);
+		const bool bSeesIt = !Pawn->GetWorld()->LineTraceTestByChannel(
+			ViperCompanionStateTree::GetEyeApprox(*Pawn), Data.JoinFocusPoint, ECC_Visibility,
+			FCollisionQueryParams(SCENE_QUERY_STAT(ViperJoinSight), false, Pawn));
+
+		const APawn* JoinLeaderPawn = Cast<APawn>(Data.Leader);
+		FVector ViewEyes = LeaderAt + FVector(0.f, 0.f, Pawn->BaseEyeHeight);
+		FRotator ViewRotation = (Data.JoinFocusPoint - ViewEyes).Rotation();
+		if (JoinLeaderPawn)
+		{
+			ViperCompanionStateTree::GetLeaderViewPoint(*JoinLeaderPawn, ViewEyes, ViewRotation);
+		}
+		auto LeaderSeesHer = [&](const FVector& Spot)
+		{
+			return !JoinLeaderPawn || ViperCompanionStateTree::LeaderCanSeeStanding(*JoinLeaderPawn, ViewEyes,
+				ViewRotation, Spot, Data.JoinViewHalfAngle, Data.JoinViewClearance, Pawn, nullptr);
+		};
+
+		FVector KeptSpot;
+		if (SpotKeeper->GetJoinSpot(LeaderAt, Data.JoinFocusPoint, KeptSpot))
+		{
+			// Same place, same thing: the spot she already chose, not a new one every re-entry.
+			Data.JoinSpot = KeptSpot;
+		}
+		else if (FromLeader <= Data.JoinNearEnough && bSeesIt && LeaderSeesHer(PawnAt))
+		{
+			Data.JoinSpot = PawnAt;
+			UE_CLOG(ViperCompanionStateTree::DebugLevel() > 0, LogViperCompanion, Log,
+				TEXT("follow | JOIN: already close (%.0f), you can see her and she can see it, stays"), FromLeader);
+		}
+		else
+		{
+			// Beside the leader first (90 degrees off their line to the thing), then further forward
+			// (60, 40, 25), close to them first and her own side first - the first spot they would see
+			// her at by turning (a clear way from where they stand) and from which she sees the thing.
+			// Never in the line between them and it.
+			const FVector ToThing = (Data.JoinFocusPoint - LeaderAt).GetSafeNormal2D();
+			const float ThingDistance = FVector::Dist2D(LeaderAt, Data.JoinFocusPoint);
+			const float MySide = FVector::DotProduct(PawnAt - LeaderAt, FVector::CrossProduct(FVector::UpVector, ToThing)) >= 0.f ? 1.f : -1.f;
+			const float MinFromLeader = FMath::Max(Data.JoinSideDistance, Data.PersonalSpaceRadius + 10.f);
+			const float MaxFromLeader = FMath::Max(MinFromLeader, ThingDistance - 60.f);
+			FCollisionQueryParams SightParams(SCENE_QUERY_STAT(ViperJoinSpotSight), false, Pawn);
+			SightParams.AddIgnoredActor(Data.Leader);
+
+			float BestScore = TNumericLimits<float>::Max();
+			for (const float Angle : { 90.f, 60.f, 40.f, 25.f })
+			{
+				for (const float JoinSide : { MySide, -MySide })
+				{
+					for (const float Fraction : { 0.4f, 0.6f, 0.8f })
+					{
+						// Beside them is beside them, not halfway to the thing.
+						const float Reach = Angle >= 89.f ? MinFromLeader
+							: FMath::Clamp(ThingDistance * Fraction, MinFromLeader, MaxFromLeader);
+						const FVector Spot = LeaderAt + ToThing.RotateAngleAxis(JoinSide * Angle, FVector::UpVector) * Reach;
+						FVector Projected;
+						if (!ViperCompanionStateTree::ProjectToNavigation(Pawn->GetWorld(), Spot, Projected)
+							|| FVector::Dist2D(Projected, Spot) > 80.f || !LeaderSeesHer(Projected))
+						{
+							continue;
+						}
+						FHitResult SightHit;
+						const bool bThingHidden = Pawn->GetWorld()->LineTraceSingleByChannel(SightHit,
+							Projected + FVector(0.f, 0.f, Pawn->BaseEyeHeight), Data.JoinFocusPoint, ECC_Visibility, SightParams)
+							&& FVector::Dist(SightHit.ImpactPoint, Data.JoinFocusPoint) > 60.f;
+						if (bThingHidden)
+						{
+							continue;
+						}
+						const float Score = Reach + 0.5f * FVector::Dist2D(PawnAt, Projected) + (JoinSide != MySide ? 150.f : 0.f)
+							+ (90.f - Angle) * 4.f;
+						if (Score < BestScore)
+						{
+							BestScore = Score;
+							Data.JoinSpot = Projected;
+						}
+					}
+				}
+			}
+
+			if (BestScore < TNumericLimits<float>::Max())
+			{
+				SpotKeeper->ClearStandLook();
+				UE_CLOG(ViperCompanionStateTree::DebugLevel() > 0, LogViperCompanion, Log,
+					TEXT("follow | JOIN: coming where you can see her, %.0f off your line to it, %.0f from you, %.0f away"),
+					FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(
+						(Data.JoinSpot - LeaderAt).GetSafeNormal2D(), ToThing), -1.f, 1.f))),
+					FVector::Dist2D(Data.JoinSpot, LeaderAt), FVector::Dist2D(PawnAt, Data.JoinSpot));
+			}
+			else
+			{
+				UE_CLOG(ViperCompanionStateTree::DebugLevel() > 0, LogViperCompanion, Log,
+					TEXT("follow | JOIN: nowhere you can see her from, looks from where she is"));
+				Data.JoinSpot = PawnAt;
+			}
+		}
+	}
+
+	if (Data.bJoinLeaderToLook && Data.bJoinDecided && SpotKeeper && !Data.JoinSpot.IsNearlyZero()
+		&& !Data.JoinFocusPoint.IsNearlyZero())
+	{
+		SpotKeeper->SetJoinSpot(Data.JoinSpot, Data.Leader->GetActorLocation(), Data.JoinFocusPoint);
+	}
+
+	// Every tick, over whatever the settling code above decided: that code drops the spot until the
+	// leader has stood a few seconds, and joining them starts as soon as they study something.
+	if (Data.bJoinLeaderToLook && Data.bJoinDecided && SpotKeeper && !Data.JoinSpot.IsNearlyZero())
+	{
+		SpotKeeper->SetPlantedSpot(Data.JoinSpot);
+		Data.bHasPlantedSpot = true;
+	}
+
 	if (Data.bComeToRest)
 	{
 		// Coming to rest is not a reason to take up formation. The slot sits behind the leader, so
@@ -1357,7 +1886,31 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 	}
 
 	const float DistanceToLeader = FVector::Dist(PawnLocation, LeaderLocation);
-	const float DistanceToGoal = FVector::Dist(PawnLocation, Goal);
+	float DistanceToGoal = FVector::Dist(PawnLocation, Goal);
+
+	// With a wall between her and the goal, how long the walk round really is (twice a second).
+	// A spot of her own the other side of a wall must not read as already reached: the walk there
+	// is the way round, not the straight line. And see bSteerToReachable below for the other use.
+	if (!Data.bWayIsClear)
+	{
+		Data.GoalPathCountdown -= DeltaTime;
+		if (Data.GoalPathCountdown <= 0.f)
+		{
+			Data.GoalPathCountdown = 0.5f;
+			double PathLength = 0.0;
+			Data.GoalPathLength = UNavigationSystemV1::GetPathLength(Pawn->GetWorld(), PawnLocation, Goal, PathLength)
+				== ENavigationQueryResult::Success ? static_cast<float>(PathLength) : -1.f;
+		}
+		if (Data.bHasPlantedSpot)
+		{
+			DistanceToGoal = FMath::Max(DistanceToGoal, Data.GoalPathLength);
+		}
+	}
+	else
+	{
+		Data.GoalPathCountdown = 0.f;
+		Data.GoalPathLength = -1.f;
+	}
 
 	// Last resort when it got left behind entirely, and only while the leader is not looking at it.
 	if (Data.TeleportDistance > 0.f && DistanceToLeader > Data.TeleportDistance)
@@ -1452,6 +2005,11 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 		if (!Data.bReacting)
 		{
 			Data.bReacting = true;
+			// Setting off with someone, you look at them: the glance is the acknowledgement.
+			if (Data.bWalkingGaze && Data.GazeKind < 2)
+			{
+				Data.CheckInCountdown = 0.f;
+			}
 			const float Mean = Data.ReactionTimeMean;
 			Data.ReactionCountdown = (Mean <= 0.f || bAlreadyUnderway) ? 0.f
 				: FMath::Clamp(ViperCompanionStateTree::RandNormal(Mean, Data.ReactionTimeSpread), Mean * 0.43f, Mean * 2.f);
@@ -1629,8 +2187,17 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 	// at the furthest point it can reach; that point slides along the edge as it walks, which rounds
 	// the obstacle without ever handing the body over to path following. Only when it cannot get a
 	// stride and a half down the line is it genuinely boxed in and the navmesh worth the cost.
+	// Not when the way round is a long detour, though: then the straight line leads into a dead end,
+	// and she went back and forth between it and the path for good - twelve metres from a standing
+	// leader whose path was thirty-three, never closing the gap (measured, run_wall_sharefar).
+	const bool bLongDetour = Data.GoalPathLength > 0.f
+		&& Data.GoalPathLength > FVector::Dist2D(PawnLocation, Goal) * 1.3f + 200.f;
+	// Nor on the way to a spot of her own: those are short trips, often right by a wall or a corner,
+	// and the furthest-clear point she steered at went stale between checks and led her away from
+	// the spot - in ShareAttention she reached it, wandered three metres off and came back, over and
+	// over (run_turn_patrol). The navmesh path gets her there.
 	const bool bSteerToReachable = Data.bPreferDirectSteering && !Data.bWayIsClear
-		&& Data.ClearReach >= Data.MinSteerReach;
+		&& Data.ClearReach >= Data.MinSteerReach && !bLongDetour && !Data.bHasPlantedSpot;
 
 	if (Data.bPreferDirectSteering && (Data.bWayIsClear || bSteerToReachable))
 	{
@@ -1809,6 +2376,15 @@ void FViperFollowLeaderTask::ExitState(FStateTreeExecutionContext& Context, cons
 	if (Data.bPathing)
 	{
 		Data.AIController->StopMovement();
+	}
+
+	// The head was ours: give it back looking ahead, not frozen on whatever it last glanced at.
+	if (Data.bGazeOwned)
+	{
+		if (AViperCompanionCharacter* Companion = ViperCompanionStateTree::GetCompanionCharacter(Data.AIController))
+		{
+			Companion->ClearLookAt();
+		}
 	}
 
 	// Hand the movement component back the speed it had: this task owns MaxWalkSpeed while it runs.
@@ -2069,6 +2645,7 @@ EStateTreeRunStatus FViperWanderTask::EnterState(FStateTreeExecutionContext& Con
 	Data.GazeLeadCountdown = 0.f;
 	Data.StepAsideCountdown = 0.f;
 	Data.StepAsideGoal = FVector::ZeroVector;
+	Data.FindActor = nullptr;
 
 	UNavigationSystemV1* NavSystem = FNavigationSystem::GetCurrent<UNavigationSystemV1>(Pawn->GetWorld());
 	if (!NavSystem)
@@ -2102,6 +2679,30 @@ EStateTreeRunStatus FViperWanderTask::EnterState(FStateTreeExecutionContext& Con
 			LeaderHeading, Point, Data.LeaderPathConeAngle, Data.AvoidLeaderPathLength);
 	};
 
+	// What the leader can see, from their camera. A find counts when the find itself is in view, and
+	// the spot she would stand at has to be in view too: chest height, so a low wall between does
+	// not hide her when it would not hide a person.
+	const APawn* LeaderPawn = Cast<APawn>(LeaderActor);
+	FVector ViewEyes = FVector::ZeroVector;
+	FRotator ViewRotation = FRotator::ZeroRotator;
+	if (LeaderPawn)
+	{
+		ViperCompanionStateTree::GetLeaderViewPoint(*LeaderPawn, ViewEyes, ViewRotation);
+	}
+	auto LeaderSees = [&](const FVector& Point, const AActor* Target)
+	{
+		return !Data.bOnlyInLeaderView || !LeaderPawn
+			|| ViperCompanionStateTree::LeaderCanSee(*LeaderPawn, ViewEyes, ViewRotation, Point,
+				Data.LeaderViewHalfAngle, Pawn, Target);
+	};
+	// Her standing there, on the leader's screen with a clear way to her - stricter than the find.
+	auto LeaderSeesHer = [&](const FVector& Spot, const AActor* Find)
+	{
+		return !Data.bOnlyInLeaderView || !LeaderPawn
+			|| ViperCompanionStateTree::LeaderCanSeeStanding(*LeaderPawn, ViewEyes, ViewRotation, Spot,
+				Data.StandViewHalfAngle, Data.StandViewClearance, Pawn, Find);
+	};
+
 	// First: something in the world worth examining. This is the whole point of her going off on
 	// her own - a detective walks over to what can be looked at. Bare ground is the fallback.
 	if (Data.bPreferInteractables)
@@ -2114,34 +2715,54 @@ EStateTreeRunStatus FViperWanderTask::EnterState(FStateTreeExecutionContext& Con
 
 		for (AActor* Find : Finds)
 		{
-			// Not the same thing twice running, as long as there is anything else to look at.
-			if (Find == LastExamined && Finds.Num() > 1)
+			// Not something she has already looked at: going round the same few things is a patrol.
+			// Without the controller (no memory) fall back to not the same thing twice running.
+			if (CompanionController ? CompanionController->WasExaminedRecently(Find)
+				: (Find == LastExamined && Finds.Num() > 1))
 			{
 				continue;
 			}
 
 			const FVector FindLocation = Find->GetActorLocation();
+			if (!LeaderSees(FindLocation, Find))
+			{
+				continue;
+			}
+
 			FVector Away = (Origin - FindLocation).GetSafeNormal2D();
 			if (Away.IsNearlyZero())
 			{
 				Away = FVector::ForwardVector;
 			}
 
-			FVector Candidate = FindLocation + Away * Data.StandOffFromFind;
-			FNavLocation Projected;
-			if (!NavSystem->ProjectPointToNavigation(Candidate, Projected, FVector(150.f, 150.f, 250.f)))
+			// Round the find, starting on her side of it: the first place she can stand that the
+			// leader can see her at. Not just the near side - that one is often behind the thing, or
+			// round a corner, from where the player is.
+			FVector Candidate = FVector::ZeroVector;
+			bool bSpot = false;
+			for (const float Turn : { 0.f, 45.f, -45.f, 90.f, -90.f, 135.f, -135.f, 180.f })
 			{
-				continue;
+				FVector Try = FindLocation + Away.RotateAngleAxis(Turn, FVector::UpVector) * Data.StandOffFromFind;
+				FNavLocation Projected;
+				if (!NavSystem->ProjectPointToNavigation(Try, Projected, FVector(150.f, 150.f, 250.f)))
+				{
+					continue;
+				}
+				Try = Projected.Location;
+				if (LeaderActor && Data.MinDistanceFromLeader > 0.f
+					&& FVector::Dist2D(LeaderActor->GetActorLocation(), Try) < Data.MinDistanceFromLeader)
+				{
+					continue;
+				}
+				if (InLeaderPath(Try) || !LeaderSeesHer(Try, Find))
+				{
+					continue;
+				}
+				Candidate = Try;
+				bSpot = true;
+				break;
 			}
-			Candidate = Projected.Location;
-
-			if (LeaderActor && Data.MinDistanceFromLeader > 0.f
-				&& FVector::Dist2D(LeaderActor->GetActorLocation(), Candidate) < Data.MinDistanceFromLeader)
-			{
-				continue;
-			}
-
-			if (InLeaderPath(Candidate))
+			if (!bSpot)
 			{
 				continue;
 			}
@@ -2150,16 +2771,52 @@ EStateTreeRunStatus FViperWanderTask::EnterState(FStateTreeExecutionContext& Con
 			Data.LookTarget = FindLocation;
 			bFound = true;
 			Data.bAtFind = true;
+			Data.FindActor = Find;
 			if (CompanionController)
 			{
 				CompanionController->SetLastExamined(Find);
 			}
 
 			UE_CLOG(ViperCompanionStateTree::DebugLevel() > 0, LogViperCompanion, Log,
-				TEXT("wander | FIND %s, standing %.0f short of it"),
-				*Find->GetName(), FVector::Dist2D(Candidate, FindLocation));
+				TEXT("wander | FIND %s, standing %.0f short of it, %.0f deg off your view"),
+				*Find->GetName(), FVector::Dist2D(Candidate, FindLocation),
+				LeaderPawn ? FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(
+					(FindLocation - ViewEyes).GetSafeNormal2D(), ViewRotation.Vector().GetSafeNormal2D()), -1.f, 1.f))) : -1.f);
 			break;
 		}
+	}
+
+	if (!bFound && Data.bFindsOnly)
+	{
+		// What is left is right beside the leader, off the navmesh or in their way: she can see it
+		// from here, so it counts as looked at. Otherwise the evaluator keeps reporting it, the tree
+		// keeps choosing this state, and this keeps failing - a loop that reads as a stutter.
+		if (CompanionController)
+		{
+			// Whatever the reason, not again straight away: the tree would choose this state and fail
+			// it every frame (measured: 15 failures in a tenth of a second with the leader walking).
+			CompanionController->BlockInvestigating(1.5f);
+		}
+		// Seen from here counts only with the leader standing: a thing in the way of a leader who is
+		// walking is not something she has looked at, it is something she will get to later.
+		if (CompanionController && LeaderActor && LeaderActor->GetVelocity().Size2D() <= 20.f)
+		{
+			const float AreaRadius = Data.MaxLeashFromLeader > 0.f ? Data.MaxLeashFromLeader : Data.WanderRadius;
+			TArray<AActor*> Left;
+			ViperCompanionStateTree::GatherFinds(Pawn->GetWorld(), AreaCentre, AreaRadius, Pawn, LeaderActor, Left);
+			for (AActor* Find : Left)
+			{
+				// Only what the leader can see: something out of their view is not "seen from here",
+				// it is for later, when they turn round to it.
+				if (LeaderSees(Find->GetActorLocation(), Find))
+				{
+					CompanionController->MarkExamined(Find);
+				}
+			}
+		}
+		UE_CLOG(ViperCompanionStateTree::DebugLevel() > 0, LogViperCompanion, Log,
+			TEXT("wander | nothing new she can walk to, not walking to bare ground"));
+		return EStateTreeRunStatus::Failed;
 	}
 
 	// Nothing to examine. Of a dozen reachable spots, take the one with the longest clear run still
@@ -2200,6 +2857,11 @@ EStateTreeRunStatus FViperWanderTask::EnterState(FStateTreeExecutionContext& Con
 			}
 
 			if (InLeaderPath(Candidate.Location))
+			{
+				continue;
+			}
+
+			if (!LeaderSees(Candidate.Location + FVector(0.f, 0.f, 100.f), nullptr))
 			{
 				continue;
 			}
@@ -2410,9 +3072,20 @@ EStateTreeRunStatus FViperWanderTask::Tick(FStateTreeExecutionContext& Context, 
 	if (bWithinRadius || bPathDone)
 	{
 		Data.bArrived = true;
-		Data.DwellCountdown = Data.DwellTime;
+		Data.DwellCountdown = Data.DwellTimeMax > Data.DwellTime
+			? FMath::FRandRange(Data.DwellTime, Data.DwellTimeMax) : Data.DwellTime;
 
-		if (Data.DwellTime <= 0.f)
+		// Arrived however close the path let her get: where the navmesh stops short of the find she
+		// still stands looking at it, and requiring the exact spot had her come back to it forever.
+		if (Data.FindActor)
+		{
+			if (AViperCompanionAIController* CompanionController = Cast<AViperCompanionAIController>(Controller))
+			{
+				CompanionController->MarkExamined(Data.FindActor);
+			}
+		}
+
+		if (Data.DwellCountdown <= 0.f)
 		{
 			return EStateTreeRunStatus::Succeeded;
 		}
@@ -2436,7 +3109,7 @@ EStateTreeRunStatus FViperWanderTask::Tick(FStateTreeExecutionContext& Context, 
 
 		UE_CLOG(ViperCompanionStateTree::DebugLevel() > 0, LogViperCompanion, Log,
 			TEXT("wander | ARRIVED after %.1fs, standing here %.1fs looking %.0f away"),
-			Data.ElapsedTime, Data.DwellTime, FVector::Dist2D(Pawn->GetActorLocation(), Data.LookTarget));
+			Data.ElapsedTime, Data.DwellCountdown, FVector::Dist2D(Pawn->GetActorLocation(), Data.LookTarget));
 
 		// Eases to a stop on arrival instead of parking on the spot.
 		ViperCompanionStateTree::BeginSoftStop(*Controller, 0.6f);
