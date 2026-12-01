@@ -1,0 +1,10 @@
+Viper.Buddy.Debug 1
+ViperPilotStart
+ViperAfter 4 ViperSpawnBuddy
+ViperAfter 6 ViperPilotSpeed|650
+ViperAfter 8 ViperPilotWander|2500
+ViperAfter 11 ViperPilotWander|2500
+ViperAfter 14 ViperPilotWander|2500
+ViperAfter 17 ViperPilotWander|2500
+ViperAfter 20 ViperPilotWander|2500
+ViperAfter 23 ViperPilotStop

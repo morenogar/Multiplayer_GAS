@@ -177,7 +177,8 @@ public:
 	 * times over a seventy-second wait, so she kept shifting about for no reason a player could
 	 * see. Call UpdateStayingPut once a frame with the leader's position.
 	 */
-	void UpdateStayingPut(const FVector& LeaderLocation, float LoiterRadius, float DeltaTime);
+	void UpdateStayingPut(const FVector& LeaderLocation, float LoiterRadius, float DeltaTime,
+		float LeaderSpeed = 0.f, float WalkOffSpeed = 0.f, float WalkOffTime = 0.f);
 	float GetLeaderStayingPutTime() const { return LeaderStayingPutTime; }
 
 	/**
@@ -192,7 +193,19 @@ public:
 
 	bool HasPlantedSpot() const { return bHasPlantedSpot; }
 	FVector GetPlantedSpot() const { return PlantedSpot; }
-	void SetPlantedSpot(const FVector& InSpot) { PlantedSpot = InSpot; bHasPlantedSpot = true; }
+	void SetPlantedSpot(const FVector& InSpot)
+	{
+		// The clock only restarts for a different place: the join code re-applies the same spot every tick.
+		if (!bHasPlantedSpot || FVector::Dist2D(InSpot, PlantedSpot) > 30.f)
+		{
+			PlantedAt = GetWorldTime();
+		}
+		PlantedSpot = InSpot;
+		bHasPlantedSpot = true;
+	}
+
+	/** Seconds she has had the spot she is planted on. */
+	float GetTimeOnPlantedSpot() const { return bHasPlantedSpot ? static_cast<float>(GetWorldTime() - PlantedAt) : 0.f; }
 	void ClearPlantedSpot() { bHasPlantedSpot = false; }
 
 	UFUNCTION(BlueprintCallable, Category = "Viper|Companion")
@@ -257,8 +270,10 @@ private:
 	FVector LeaderStandAnchor = FVector::ZeroVector;
 	bool bStandAnchorValid = false;
 	float LeaderStayingPutTime = 0.f;
+	float LeaderWalkingTime = 0.f;
 	FVector PlantedSpot = FVector::ZeroVector;
 	bool bHasPlantedSpot = false;
+	double PlantedAt = 0.0;
 	FVector StandLook = FVector::ZeroVector;
 	bool bHasStandLook = false;
 

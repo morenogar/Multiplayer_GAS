@@ -14,6 +14,7 @@
 #include "Navigation/PathFollowingComponent.h"
 #include "NavigationSystem.h"
 #include "NavigationData.h"
+#include "NavigationPath.h"
 #include "StateTreeExecutionContext.h"
 #include "HAL/IConsoleManager.h"
 
@@ -479,6 +480,110 @@ namespace ViperCompanionStateTree
 	}
 
 	/**
+	 * A body-wide clear line: the middle ray and one Clearance either side, from From to To. What
+	 * "the leader can see her standing there" means when the direction does not matter - they would
+	 * see her by turning round.
+	 */
+	static bool CorridorClear(UWorld* World, const FVector& From, const FVector& To, float Clearance,
+		const AActor* IgnoreA, const AActor* IgnoreB)
+	{
+		if (!World)
+		{
+			return true;
+		}
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(ViperCorridorClear), false);
+		if (IgnoreA)
+		{
+			Params.AddIgnoredActor(IgnoreA);
+		}
+		if (IgnoreB)
+		{
+			Params.AddIgnoredActor(IgnoreB);
+		}
+		const FVector Across = FVector::CrossProduct(FVector::UpVector, (To - From).GetSafeNormal2D()) * Clearance;
+		for (const float Side : { 0.f, 1.f, -1.f })
+		{
+			if (World->LineTraceTestByChannel(From, To + Across * Side, ECC_Visibility, Params))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * The leader, from where they stand, sees someone standing at Spot (any direction) - and both
+	 * ways round: a body-wide line from them to her chest, and from her eyes there to them, which is
+	 * what the evaluator's bHasLineOfSightToLeader measures. Checking only the first left her at the
+	 * end of a find unable to see the leader (the find itself, or a ledge, between her eyes and them).
+	 */
+	static bool LeaderSeesSpot(UWorld* World, const FVector& LeaderLocation, const FVector& Spot,
+		const AActor* Leader, const AActor* Companion)
+	{
+		if (!CorridorClear(World, LeaderLocation + FVector(0.f, 0.f, 60.f), Spot + FVector(0.f, 0.f, 100.f),
+				35.f, Leader, Companion))
+		{
+			return false;
+		}
+		if (!World)
+		{
+			return true;
+		}
+		// From her eyes at the spot, and 40 cm either side of it: she does not end exactly on the
+		// point, and by a wall end a few centimetres is the difference between seeing and not.
+		const FCollisionQueryParams Params(SCENE_QUERY_STAT(ViperSpotSeesLeader), false, Companion);
+		const FVector Across = FVector::CrossProduct(FVector::UpVector, (LeaderLocation - Spot).GetSafeNormal2D()) * 40.f;
+		for (const float Side : { 0.f, 1.f, -1.f })
+		{
+			if (World->LineTraceTestByChannel(Spot + Across * Side + FVector(0.f, 0.f, 160.f), LeaderLocation,
+					ECC_Visibility, Params))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Fallback when there is nowhere roomy to stand (a narrow passage round a corner): walking her way
+	 * to the leader back from their end, the first point at least MinDistance from them that they can
+	 * see her at - in practice just round the corner, in view. Without it she stood on her slot behind
+	 * the corner, out of sight, for as long as the leader stayed (18 s in run_beside6_stopgo).
+	 */
+	static bool PickVisibleOnWayToLeader(UWorld* World, const FVector& From, const FVector& LeaderLocation,
+		float MinDistance, const AActor* Leader, const AActor* Companion, FVector& OutSpot)
+	{
+		const UNavigationPath* Path = World ? UNavigationSystemV1::FindPathToLocationSynchronously(World, From, LeaderLocation) : nullptr;
+		if (!Path || !Path->IsValid() || Path->PathPoints.Num() < 2)
+		{
+			return false;
+		}
+		const TArray<FVector>& Points = Path->PathPoints;
+		int32 Checks = 0;
+		for (int32 Index = Points.Num() - 1; Index > 0 && Checks < 40; --Index)
+		{
+			const FVector A = Points[Index];
+			const FVector B = Points[Index - 1];
+			const float Length = FVector::Dist2D(A, B);
+			for (float Along = 0.f; Along < Length && Checks < 40; Along += 50.f)
+			{
+				const FVector Candidate = A + (B - A) * (Length > KINDA_SMALL_NUMBER ? Along / Length : 0.f);
+				if (FVector::Dist2D(Candidate, LeaderLocation) < MinDistance)
+				{
+					continue;
+				}
+				++Checks;
+				if (LeaderSeesSpot(World, LeaderLocation, Candidate, Leader, Companion))
+				{
+					OutSpot = Candidate;
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * Somewhere to stand near a leader who has stopped: a bearing off their back, rolled so she is
 	 * not forever directly behind them, at least a personal space out, on the navmesh and with
 	 * nothing between it and them. Standing with someone means being visible to them.
@@ -487,7 +592,8 @@ namespace ViperCompanionStateTree
 	 */
 	static bool PickStandingSpot(UWorld* World, const FVector& LeaderLocation, const FVector& LeaderForward,
 		float BearingSpread, float PersonalSpace, float FormationDistance,
-		float PathConeAngle, float PathConeLength, float MinWidth, float BodyRadius, FVector& OutSpot)
+		float PathConeAngle, float PathConeLength, float MinWidth, float BodyRadius, FVector& OutSpot,
+		const AActor* Leader = nullptr, const AActor* Companion = nullptr)
 	{
 		UNavigationSystemV1* NavSystem = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
 		const float Spread = FMath::Max(0.f, BearingSpread);
@@ -538,6 +644,12 @@ namespace ViperCompanionStateTree
 				{
 					continue;
 				}
+			}
+
+			// Somewhere they see her by turning: no wall between, a body wide.
+			if (!LeaderSeesSpot(World, LeaderLocation, Candidate, Leader, Companion))
+			{
+				continue;
 			}
 
 			FVector ClearPoint;
@@ -972,16 +1084,41 @@ namespace ViperCompanionStateTree
 		// gates investigating on it, so with nothing new she stays with the leader.
 		// Counted again at once when she has just marked something, or for up to half a second the
 		// tree is told there is still something to examine and keeps choosing a state that fails.
+		// The search reaches further the longer the leader stays put with nothing new in reach: a
+		// person waiting about looks a bit further afield once they have seen what is close. Back to
+		// the near area as soon as the leader is no longer settled.
+		if (!Data.bLeaderSettled || Data.CurrentSearchRadius <= 0.f)
+		{
+			Data.CurrentSearchRadius = Data.FindSearchRadius;
+			Data.NothingToExamineTime = 0.f;
+		}
+		else if (Data.NumThingsToExamine == 0 && Data.CurrentSearchRadius < Data.FindSearchRadiusMax)
+		{
+			Data.NothingToExamineTime += DeltaTime;
+			if (Data.FindSearchGrowAfter > 0.f && Data.NothingToExamineTime >= Data.FindSearchGrowAfter)
+			{
+				Data.NothingToExamineTime = 0.f;
+				Data.CurrentSearchRadius = FMath::Min(Data.FindSearchRadiusMax, Data.CurrentSearchRadius + Data.FindSearchGrowStep);
+				Data.FindCheckCountdown = 0.f;
+				UE_CLOG(ViperCompanionStateTree::DebugLevel() > 0, LogViperCompanion, Log,
+					TEXT("facts | SEARCH WIDER: nothing new near, looking out to %.0f"), Data.CurrentSearchRadius);
+			}
+		}
+		else
+		{
+			Data.NothingToExamineTime = 0.f;
+		}
+
 		Data.FindCheckCountdown -= DeltaTime;
 		if (Data.FindCheckCountdown <= 0.f || Data.LastExaminedRevision != Controller->GetExaminedRevision())
 		{
 			Data.FindCheckCountdown = 0.5f;
 			Data.LastExaminedRevision = Controller->GetExaminedRevision();
 			Data.NumThingsToExamine = 0;
-			if (Data.FindSearchRadius > 0.f && Data.bAnchorValid)
+			if (Data.CurrentSearchRadius > 0.f && Data.bAnchorValid)
 			{
 				TArray<AActor*> Finds;
-				ViperCompanionStateTree::GatherFinds(Pawn->GetWorld(), Data.LeaderAnchor, Data.FindSearchRadius,
+				ViperCompanionStateTree::GatherFinds(Pawn->GetWorld(), Data.LeaderAnchor, Data.CurrentSearchRadius,
 					Pawn, LeaderPawn, Finds);
 				FVector ViewEyes;
 				FRotator ViewRotation;
@@ -1344,6 +1481,8 @@ EStateTreeRunStatus FViperFollowLeaderTask::EnterState(FStateTreeExecutionContex
 	Data.bLeaderInSight = true;
 	Data.bGazeOwned = false;
 	Data.bJoinDecided = false;
+	Data.RelocateAfter = FMath::FRandRange(FMath::Min(Data.RelocateInterval.X, Data.RelocateInterval.Y),
+		FMath::Max(Data.RelocateInterval.X, Data.RelocateInterval.Y));
 
 	// Enter already standing on the side it is actually walking on, or the first swap sweeps in from
 	// dead centre behind the leader for no reason.
@@ -1391,7 +1530,7 @@ EStateTreeRunStatus FViperFollowLeaderTask::EnterState(FStateTreeExecutionContex
 				&& ViperCompanionStateTree::InLeaderPathCone(LeaderLocation, LeaderActor->GetActorForwardVector(),
 					PawnLocation, Data.LeaderPathConeAngle, Data.LeaderPathConeLength);
 			if (Distance <= Data.StayWhereSheIsDistance && Distance >= Data.PersonalSpaceRadius
-				&& !bInTheirWay && Data.AIController->LineOfSightTo(LeaderActor))
+				&& !bInTheirWay && ViperCompanionStateTree::LeaderSeesSpot(Pawn->GetWorld(), LeaderLocation, PawnLocation, LeaderActor, Pawn))
 			{
 				SpotKeeper->SetPlantedSpot(PawnLocation);
 				SpotKeeper->ClearStandLook();
@@ -1460,10 +1599,43 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 			Data.MinSteerReach, Data.HeadingFollowWeight);
 	}
 
-	Data.TimeSinceSideSwap += DeltaTime;
 	Data.TimeSinceRepath += DeltaTime;
 
-	// Swap shoulders now and then: a person does not spend the whole game in your left footprint.
+	// Setting off: she walks on the side of you she is already on. With the side kept from before
+	// (or swapped by the clock while you both stood), the slot was often on your other shoulder and
+	// she crossed behind you to reach it, two or three seconds of a short walk spent behind you.
+	{
+		const FVector WalkVelocity = Data.Leader->GetVelocity();
+		// With hysteresis (over 100 cm/s to start, under KeepWalkingLeaderSpeed to stop), so a leader
+		// easing about the threshold is not setting off every other frame and flipping her side; and
+		// only from standing - once she is walking, the side is the swap clock's business.
+		const float WalkSpeedNow = WalkVelocity.Size2D();
+		const bool bLeaderWalking = Data.bLeaderWasWalking ? WalkSpeedNow > Data.KeepWalkingLeaderSpeed : WalkSpeedNow > 100.f;
+		if (bLeaderWalking && !Data.bLeaderWasWalking && CompanionController && Pawn->GetVelocity().Size2D() < 100.f)
+		{
+			const FVector Heading = WalkVelocity.GetSafeNormal2D();
+			const FVector ToHer = Pawn->GetActorLocation() - Data.Leader->GetActorLocation();
+			const float Across = FVector::CrossProduct(Heading, ToHer).Z;
+			// Side +1 puts the slot where the cross product is negative (see SlotDirection below).
+			const int32 HerSide = Across < 0.f ? 1 : -1;
+			if (FMath::Abs(Across) > 30.f && HerSide != CompanionController->GetFormationSide())
+			{
+				CompanionController->FlipFormationSide();
+				Data.SmoothedSide = static_cast<float>(HerSide);
+			}
+			Data.TimeSinceSideSwap = 0.f;
+		}
+		Data.bLeaderWasWalking = bLeaderWalking;
+
+		// Swap shoulders now and then on a long walk: a person does not spend the whole game in your
+		// left footprint. The clock only runs while you walk; counting the time stood still had the
+		// swap fall due just as you set off.
+		if (bLeaderWalking)
+		{
+			Data.TimeSinceSideSwap += DeltaTime;
+		}
+	}
+
 	if (CompanionController && Data.SideSwapInterval > 0.f && Data.TimeSinceSideSwap >= Data.SideSwapInterval)
 	{
 		Data.TimeSinceSideSwap = 0.f;
@@ -1551,7 +1723,9 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 		&& LeaderSpeed < Data.SideBySideMaxLeaderSpeed)
 	{
 		WantAngle = Data.SideBySideAngle;
-		WantDistance = Data.SideBySideDistance;
+		// In a narrower passage she walks beside you a little closer rather than not at all: at most
+		// half the free width out, never under 110 cm (personal distance).
+		WantDistance = FMath::Min(Data.SideBySideDistance, FMath::Max(110.f, 0.5f * Data.SmoothedLeaderWidth));
 	}
 
 	if (Data.BlendedFormationAngle < 0.f || Data.FormationBlendTime <= KINDA_SMALL_NUMBER)
@@ -1570,7 +1744,13 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 	// The slot: off one shoulder behind the leader, pushed forward by where they are heading,
 	// so the companion cuts the corner instead of tracing the path the leader already walked.
 	const FVector SlotDirection = FRotator(0.f, Side * Data.BlendedFormationAngle, 0.f).RotateVector(-LeaderForward);
-	FVector Goal = LeaderLocation + SlotDirection * Data.BlendedFormationDistance + LeaderVelocity * Data.LeadTime;
+	// The lead ahead fades out as the shape turns into walking beside: a slot level with their
+	// shoulder pushed ahead by their pace put her twenty degrees in front of them at a walk.
+	const float BesideSpanNow = Data.SideBySideAngle - Data.FormationAngle;
+	const float BesideNow = BesideSpanNow > KINDA_SMALL_NUMBER
+		? FMath::Clamp((Data.BlendedFormationAngle - Data.FormationAngle) / BesideSpanNow, 0.f, 1.f) : 0.f;
+	FVector Goal = LeaderLocation + SlotDirection * Data.BlendedFormationDistance
+		+ LeaderVelocity * Data.LeadTime * (1.f - BesideNow);
 
 	// Standing somewhere, rather than holding a slot that hangs off the leader. Once they have been
 	// in one place for SettlePlantDelay she chooses a spot - a bearing off their back, rolled afresh
@@ -1587,7 +1767,8 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 
 	if (SpotKeeper)
 	{
-		SpotKeeper->UpdateStayingPut(LeaderLocation, Data.SettleLoiterRadius, DeltaTime);
+		SpotKeeper->UpdateStayingPut(LeaderLocation, Data.SettleLoiterRadius, DeltaTime,
+			LeaderSpeed, Data.WalkOffSpeed, Data.WalkOffTime);
 
 		const bool bLeaderInOnePlace = Data.SettleLoiterRadius > 0.f && !Data.bComeToRest
 			&& SpotKeeper->GetLeaderStayingPutTime() >= Data.SettlePlantDelay;
@@ -1605,6 +1786,32 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 				&& SpotToLeader < Data.PersonalSpaceRadius;
 			const bool bSpotLeftBehind = bHad
 				&& SpotToLeader > Data.StartFollowDistance + Data.FormationDistance;
+
+			// Out of their sight: the leader moved about and a wall is now between them and her spot.
+			// Checked a few times a second; after a moment of it she picks a spot they can see her at,
+			// rather than standing behind the wall for good.
+			Data.SpotSightCountdown -= DeltaTime;
+			if (bHad && Data.SpotSightCountdown <= 0.f)
+			{
+				Data.SpotSightCountdown = 0.25f;
+				const bool bSeen = ViperCompanionStateTree::LeaderSeesSpot(Pawn->GetWorld(), LeaderLocation,
+					SpotKeeper->GetPlantedSpot(), Data.Leader, Pawn);
+				Data.SpotHiddenTime = bSeen ? 0.f : Data.SpotHiddenTime + 0.25f;
+			}
+			const bool bSpotHidden = bHad && Data.SpotHiddenTime >= 0.75f;
+
+			// Been on this spot a while, with the leader standing and nothing to go and look at (the
+			// investigating state would have taken her otherwise): another place near them. Not while
+			// coming to look at something with them, nor easing to a stop in front of them.
+			const bool bRelocate = bHad && Data.RelocateInterval.Y > 0.f && !Data.bJoinLeaderToLook && !Data.bComeToRest
+				&& Data.Leader->GetVelocity().Size2D() <= Data.KeepWalkingLeaderSpeed
+				&& SpotKeeper->GetTimeOnPlantedSpot() >= Data.RelocateAfter;
+			if (bSpotHidden)
+			{
+				Data.SpotHiddenTime = 0.f;
+				UE_CLOG(ViperCompanionStateTree::DebugLevel() > 0, LogViperCompanion, Log,
+					TEXT("follow | SPOT HIDDEN from you by a wall, picking one you can see"));
+			}
 
 			if (bSpotTaken)
 			{
@@ -1626,6 +1833,18 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 				{
 					Stepped = Projected;
 				}
+				if (!ViperCompanionStateTree::LeaderSeesSpot(Pawn->GetWorld(), LeaderLocation, Stepped, Data.Leader, Pawn))
+				{
+					// Pushed round a corner: not a place to stay, so pick one they can see.
+					FVector Chosen;
+					if (ViperCompanionStateTree::PickStandingSpot(Pawn->GetWorld(), LeaderLocation, LeaderForward,
+							Data.SettleBearingSpread, Data.PersonalSpaceRadius, Data.FormationDistance,
+							Data.LeaderPathConeAngle, Data.LeaderPathConeLength, Data.MinStandWidth,
+							Pawn->GetSimpleCollisionRadius(), Chosen, Data.Leader, Pawn))
+					{
+						Stepped = Chosen;
+					}
+				}
 				SpotKeeper->SetPlantedSpot(Stepped);
 				SpotKeeper->ClearStandLook();
 
@@ -1633,13 +1852,39 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 					TEXT("follow | SHOVED aside, standing %.0f from them"),
 					FVector::Dist2D(Stepped, LeaderLocation));
 			}
-			else if (!bHad || bSpotLeftBehind)
+			else if ((!bHad && (Data.PlantRetryCountdown -= DeltaTime) <= 0.f) || bSpotLeftBehind || bSpotHidden || bRelocate)
 			{
 				FVector Chosen;
-				if (ViperCompanionStateTree::PickStandingSpot(Pawn->GetWorld(), LeaderLocation, LeaderForward,
+				bool bPicked = false;
+				for (int32 Try = 0; Try < (bRelocate ? 4 : 1) && !bPicked; ++Try)
+				{
+					bPicked = ViperCompanionStateTree::PickStandingSpot(Pawn->GetWorld(), LeaderLocation, LeaderForward,
 						Data.SettleBearingSpread, Data.PersonalSpaceRadius, Data.FormationDistance,
 						Data.LeaderPathConeAngle, Data.LeaderPathConeLength, Data.MinStandWidth,
-						Pawn->GetSimpleCollisionRadius(), Chosen))
+						Pawn->GetSimpleCollisionRadius(), Chosen, Data.Leader, Pawn)
+						&& (!bRelocate || FVector::Dist2D(Chosen, SpotKeeper->GetPlantedSpot()) >= 120.f);
+				}
+				if (bRelocate)
+				{
+					Data.RelocateAfter = FMath::FRandRange(FMath::Min(Data.RelocateInterval.X, Data.RelocateInterval.Y),
+						FMath::Max(Data.RelocateInterval.X, Data.RelocateInterval.Y));
+					UE_CLOG(ViperCompanionStateTree::DebugLevel() > 0 && bPicked, LogViperCompanion, Log,
+						TEXT("follow | RELOCATE: another place by you, %.0f from the last"),
+						FVector::Dist2D(Chosen, SpotKeeper->GetPlantedSpot()));
+				}
+				// Nowhere roomy in view (a narrow passage round a corner): the first place on her way to
+				// the leader that they can see her at, rather than her slot out of sight.
+				if (!bPicked && !bRelocate
+					&& ViperCompanionStateTree::PickVisibleOnWayToLeader(Pawn->GetWorld(), PawnLocation, LeaderLocation,
+						Data.PersonalSpaceRadius, Data.Leader, Pawn, Chosen))
+				{
+					bPicked = true;
+					UE_CLOG(ViperCompanionStateTree::DebugLevel() > 0, LogViperCompanion, Log,
+						TEXT("follow | NOWHERE ROOMY in view, coming round to where you can see her"));
+				}
+				// A failed pick tries again in half a second rather than every frame.
+				Data.PlantRetryCountdown = bPicked ? 0.f : 0.5f;
+				if (bPicked)
 				{
 					SpotKeeper->SetPlantedSpot(Chosen);
 					SpotKeeper->ClearStandLook();
@@ -1685,8 +1930,9 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 		}
 		auto LeaderSeesHer = [&](const FVector& Spot)
 		{
-			return !JoinLeaderPawn || ViperCompanionStateTree::LeaderCanSeeStanding(*JoinLeaderPawn, ViewEyes,
-				ViewRotation, Spot, Data.JoinViewHalfAngle, Data.JoinViewClearance, Pawn, nullptr);
+			return !JoinLeaderPawn || (ViperCompanionStateTree::LeaderCanSeeStanding(*JoinLeaderPawn, ViewEyes,
+					ViewRotation, Spot, Data.JoinViewHalfAngle, Data.JoinViewClearance, Pawn, nullptr)
+				&& ViperCompanionStateTree::LeaderSeesSpot(Pawn->GetWorld(), LeaderAt, Spot, JoinLeaderPawn, Pawn));
 		};
 
 		FVector KeptSpot;
@@ -1886,7 +2132,12 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 	}
 
 	const float DistanceToLeader = FVector::Dist(PawnLocation, LeaderLocation);
-	float DistanceToGoal = FVector::Dist(PawnLocation, Goal);
+	// Flat. The goal has just been projected onto the navmesh, at floor height, and her location is
+	// the middle of her capsule, about ninety centimetres higher: measured in 3D she was never closer
+	// than that to any goal, so never inside the 55 cm stop band of a spot of her own, and she ran
+	// round it at full intent, a loop every 1.3 seconds at 45 cm, for as long as the leader stood
+	// (run_circ_*: up to 46 loops in a run). Every other distance to a goal here is 2D already.
+	float DistanceToGoal = FVector::Dist2D(PawnLocation, Goal);
 
 	// With a wall between her and the goal, how long the walk round really is (twice a second).
 	// A spot of her own the other side of a wall must not read as already reached: the walk there
@@ -1954,6 +2205,23 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 		JitterBand = 0.f;
 	}
 
+	// Setting off together. Where there is room to walk beside you and you walk off, she goes with
+	// you instead of waiting for the slot to be 3.2 m away: with that wide band she set off late
+	// every time and spent the whole of a short walk (2 s median in the tests) catching up from two
+	// to four metres behind, so she was beside you in only a third of the walking.
+	{
+		const float BesideSpanStart = Data.SideBySideAngle - Data.FormationAngle;
+		const bool bWalkingBeside = !Data.bHasPlantedSpot && LeaderSpeed > Data.KeepWalkingLeaderSpeed
+			&& BesideSpanStart > KINDA_SMALL_NUMBER
+			&& (Data.BlendedFormationAngle - Data.FormationAngle) / BesideSpanStart > 0.5f;
+		if (bWalkingBeside)
+		{
+			StartBand = FMath::Min(StartBand, 150.f);
+			StopBand = FMath::Min(StopBand, 100.f);
+			JitterBand = FMath::Min(JitterBand, 30.f);
+		}
+	}
+
 	// Stepping aside is a short, deliberate move: the wide band would swallow it whole.
 	if (bSteppingAside)
 	{
@@ -1964,6 +2232,37 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 
 	const bool bWasMoving = Data.bMoving;
 	bool bWantsToStart = false;
+
+	// The stop distance is set when she sets off; if what she is doing now has a wider band (she set
+	// off stepping aside, 30 cm, and the goal became a spot of her own, 55), take the wider one. With
+	// the start's 30 she could not turn tightly enough at walking pace to get inside it, and ran round
+	// the spot at 44 cm, a loop every 1.3 s, for as long as the leader stood (run_beside_sprint).
+	if (Data.bMoving && StopBand > Data.CurrentStopDistance)
+	{
+		Data.CurrentStopDistance = StopBand;
+	}
+
+	// And whatever the bands: close to the goal and going round it rather than at it (heading more
+	// than 60 degrees off it) for most of a second is arriving. Nothing else ends an orbit.
+	// (Not with a wall in between: then heading off the goal is the way round, not a loop.)
+	if (Data.bMoving && Data.bWayIsClear && DistanceToGoal < FMath::Max(2.5f * StopBand, 120.f))
+	{
+		const FVector Heading = Pawn->GetVelocity().GetSafeNormal2D();
+		const FVector ToGoal2D = FVector(Goal.X - PawnLocation.X, Goal.Y - PawnLocation.Y, 0.f).GetSafeNormal();
+		const bool bAround = !Heading.IsNearlyZero() && FVector::DotProduct(Heading, ToGoal2D) < 0.5f;
+		Data.OrbitTime = bAround ? Data.OrbitTime + DeltaTime : 0.f;
+		if (Data.OrbitTime >= 0.8f)
+		{
+			Data.OrbitTime = 0.f;
+			Data.CurrentStopDistance = FMath::Max(Data.CurrentStopDistance, DistanceToGoal + 1.f);
+			UE_CLOG(ViperCompanionStateTree::DebugLevel() > 0, LogViperCompanion, Log,
+				TEXT("follow | ORBIT: going round the goal at %.0f, stopping there"), DistanceToGoal);
+		}
+	}
+	else
+	{
+		Data.OrbitTime = 0.f;
+	}
 
 	// Hysteresis: the gap between starting and stopping, plus random slack on the stop, is what
 	// removes the start-stop stutter of a plain distance check.
@@ -2144,15 +2443,38 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 			{
 				const FVector ToGoal(Goal.X - PawnLocation.X, Goal.Y - PawnLocation.Y, 0.f);
 				const float AlongError = FVector::DotProduct(ToGoal, LeaderForward);
-				TargetSpeed = FMath::Clamp(TargetSpeed + BesideAlpha * FMath::Clamp(AlongError, -0.5f * LeaderSpeed, 0.6f * LeaderSpeed),
+				// 2 cm/s per cm (was 1): at 1 the last two metres up to your shoulder took ~2 s, longer
+				// than many of your walks, and she spent them at about 40 degrees off your back.
+				TargetSpeed = FMath::Clamp(TargetSpeed + BesideAlpha * FMath::Clamp(2.f * AlongError, -0.5f * LeaderSpeed, 0.6f * LeaderSpeed),
 					Data.WalkSpeed * 0.5f, Data.RunSpeed);
+			}
+		}
+
+		// Further back than the pace-match band, walking beside: never slower than the leader plus the
+		// along-track lean. The distance-based pace alone gave about 327 cm/s three metres back from a
+		// shoulder slot of a leader walking at 300 - seven seconds to come level, so in play she was
+		// seldom beside them at all.
+		else if (!Data.bHasPlantedSpot && LeaderSpeed > Data.KeepWalkingLeaderSpeed)
+		{
+			const float BesideSpan = Data.SideBySideAngle - Data.FormationAngle;
+			const float BesideAlpha = BesideSpan > KINDA_SMALL_NUMBER
+				? FMath::Clamp((Data.BlendedFormationAngle - Data.FormationAngle) / BesideSpan, 0.f, 1.f) : 0.f;
+			if (BesideAlpha > 0.f)
+			{
+				const FVector ToGoal(Goal.X - PawnLocation.X, Goal.Y - PawnLocation.Y, 0.f);
+				const float AlongError = FVector::DotProduct(ToGoal, LeaderForward);
+				// More than 1.5 m behind the slot she goes up to twice your pace (a few quick steps)
+				// rather than 1.6 times: at 1.6 a 3 m gap took longer to close than most walks last.
+				const float LeanCap = (AlongError > 150.f ? 1.f : 0.6f) * LeaderSpeed;
+				TargetSpeed = FMath::Max(TargetSpeed, FMath::Min(Data.RunSpeed,
+					LeaderSpeed + BesideAlpha * FMath::Clamp(AlongError, 0.f, LeanCap)));
 			}
 		}
 
 		// Someone strolling is not someone to sprint after. While the leader strolls, catching up is a
 		// quickened step, unless she has genuinely been left behind.
 		if (Data.StrollCatchUpFactor > 0.f && LeaderSpeed > Data.KeepWalkingLeaderSpeed
-			&& LeaderSpeed < Data.SideBySideMaxLeaderSpeed
+			&& LeaderSpeed < Data.StrollMaxLeaderSpeed
 			&& FVector::Dist2D(PawnLocation, LeaderLocation) < Data.StrollCatchUpMaxGap)
 		{
 			TargetSpeed = FMath::Min(TargetSpeed, Data.WalkSpeed * Data.StrollCatchUpFactor);
@@ -2278,12 +2600,19 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 			}
 			else
 			{
-				const FVector Smoothed = FMath::VInterpTo(Data.SmoothedSteerDirection, SteerDirection,
-					DeltaTime, 1.f / Data.SteerSmoothTime).GetSafeNormal2D();
-
-				// A turn through nearly 180 degrees passes through the origin, where normalising
-				// gives nothing back. Take the new direction rather than keeping the old one.
-				Data.SmoothedSteerDirection = Smoothed.IsNearlyZero() ? SteerDirection : Smoothed;
+				// Turned through an angle, not blended as vectors. Blending the old heading with one
+				// pointing the other way and normalising gives back the old heading every frame -
+				// 0.94 of it plus 0.06 of its opposite is still it - so once she overshot her spot by a
+				// stride, with the spot now dead behind her, she never turned round: she ran on, away
+				// from a leader standing still, until something knocked her off the line (measured:
+				// steering exactly 180 degrees from the goal, 2 to 9 metres out, run_away_*). Turning
+				// by the angle has no such fixed point; at 180 it picks a side and comes round.
+				const float From = FMath::RadiansToDegrees(FMath::Atan2(Data.SmoothedSteerDirection.Y, Data.SmoothedSteerDirection.X));
+				const float To = FMath::RadiansToDegrees(FMath::Atan2(SteerDirection.Y, SteerDirection.X));
+				const float Delta = FMath::FindDeltaAngleDegrees(From, To);
+				const float Step = Delta * FMath::Clamp(DeltaTime / Data.SteerSmoothTime, 0.f, 1.f);
+				const float Heading = FMath::DegreesToRadians(From + Step);
+				Data.SmoothedSteerDirection = FVector(FMath::Cos(Heading), FMath::Sin(Heading), 0.f);
 			}
 
 			SteerDirection = Data.SmoothedSteerDirection;
@@ -2310,12 +2639,20 @@ EStateTreeRunStatus FViperFollowLeaderTask::Tick(FStateTreeExecutionContext& Con
 			const float Speed = Pawn->GetVelocity().Size2D();
 			UE_LOG(LogViperCompanion, Log,
 				TEXT("follow | mode=steer intent=%.2f spd=%.0f goalDist=%.0f gap=%.0f crowd=%d side=%s rest=%d")
-				TEXT(" | slot=%.0fdeg/%.0f width=%.0f aside=%d"),
+				TEXT(" | slot=%.0fdeg/%.0f width=%.0f aside=%d")
+				TEXT(" | planted=%d join=%d clear=%d reach=%.0f toTarget=%s goalFromYou=%.0f velVsGoal=%.0fdeg steerVsGoal=%.0fdeg"),
 				Data.Intent, Speed, DistanceToGoal, LeaderGap,
 				(Data.PersonalSpaceRadius > 0.f && LeaderGap < Data.PersonalSpaceRadius) ? 1 : 0,
 				Side > 0.f ? TEXT("R") : TEXT("L"), Data.bComeToRest ? 1 : 0,
 				Data.BlendedFormationAngle, Data.BlendedFormationDistance, Data.SmoothedLeaderWidth,
-				bSteppingAside ? 1 : 0);
+				bSteppingAside ? 1 : 0,
+				Data.bHasPlantedSpot ? 1 : 0, Data.bJoinLeaderToLook ? 1 : 0, Data.bWayIsClear ? 1 : 0, Data.ClearReach,
+				bSteerToReachable ? TEXT("clearpoint") : TEXT("goal"),
+				FVector::Dist2D(Goal, LeaderLocation),
+				FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Pawn->GetVelocity().GetSafeNormal2D(),
+					(Goal - PawnLocation).GetSafeNormal2D()), -1.f, 1.f))),
+				FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(SteerDirection.GetSafeNormal2D(),
+					(Goal - PawnLocation).GetSafeNormal2D()), -1.f, 1.f))));
 		}
 
 		return EStateTreeRunStatus::Running;
@@ -2646,6 +2983,7 @@ EStateTreeRunStatus FViperWanderTask::EnterState(FStateTreeExecutionContext& Con
 	Data.StepAsideCountdown = 0.f;
 	Data.StepAsideGoal = FVector::ZeroVector;
 	Data.FindActor = nullptr;
+	Data.OutOfSightTime = 0.f;
 
 	UNavigationSystemV1* NavSystem = FNavigationSystem::GetCurrent<UNavigationSystemV1>(Pawn->GetWorld());
 	if (!NavSystem)
@@ -2696,11 +3034,15 @@ EStateTreeRunStatus FViperWanderTask::EnterState(FStateTreeExecutionContext& Con
 				Data.LeaderViewHalfAngle, Pawn, Target);
 	};
 	// Her standing there, on the leader's screen with a clear way to her - stricter than the find.
+	// From the camera and from where they stand: an over-the-shoulder camera sees round corners the
+	// body does not, and a spot only the camera saw left her out of sight when she got there.
 	auto LeaderSeesHer = [&](const FVector& Spot, const AActor* Find)
 	{
 		return !Data.bOnlyInLeaderView || !LeaderPawn
-			|| ViperCompanionStateTree::LeaderCanSeeStanding(*LeaderPawn, ViewEyes, ViewRotation, Spot,
-				Data.StandViewHalfAngle, Data.StandViewClearance, Pawn, Find);
+			|| (ViperCompanionStateTree::LeaderCanSeeStanding(*LeaderPawn, ViewEyes, ViewRotation, Spot,
+					Data.StandViewHalfAngle, Data.StandViewClearance, Pawn, Find)
+				&& ViperCompanionStateTree::LeaderSeesSpot(Pawn->GetWorld(), LeaderPawn->GetActorLocation(), Spot,
+					LeaderPawn, Pawn));
 	};
 
 	// First: something in the world worth examining. This is the whole point of her going off on
@@ -2778,8 +3120,13 @@ EStateTreeRunStatus FViperWanderTask::EnterState(FStateTreeExecutionContext& Con
 			}
 
 			UE_CLOG(ViperCompanionStateTree::DebugLevel() > 0, LogViperCompanion, Log,
-				TEXT("wander | FIND %s, standing %.0f short of it, %.0f deg off your view"),
+				TEXT("wander | FIND %s, standing %.0f short of it, view=%d you-see-her=%d her-eyes-see-you=%d, %.0f deg off your view"),
 				*Find->GetName(), FVector::Dist2D(Candidate, FindLocation),
+				Data.bOnlyInLeaderView ? 1 : 0,
+				LeaderPawn ? (ViperCompanionStateTree::CorridorClear(Pawn->GetWorld(), LeaderPawn->GetActorLocation() + FVector(0.f, 0.f, 60.f),
+					Candidate + FVector(0.f, 0.f, 100.f), 35.f, LeaderPawn, Pawn) ? 1 : 0) : -1,
+				LeaderPawn ? (Pawn->GetWorld()->LineTraceTestByChannel(Candidate + FVector(0.f, 0.f, 160.f), LeaderPawn->GetActorLocation(),
+					ECC_Visibility, FCollisionQueryParams(SCENE_QUERY_STAT(ViperFindLog), false, Pawn)) ? 0 : 1) : -1,
 				LeaderPawn ? FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(
 					(FindLocation - ViewEyes).GetSafeNormal2D(), ViewRotation.Vector().GetSafeNormal2D()), -1.f, 1.f))) : -1.f);
 			break;
@@ -2918,7 +3265,7 @@ EStateTreeRunStatus FViperWanderTask::EnterState(FStateTreeExecutionContext& Con
 		bHasCentre ? TEXT("anchored") : TEXT("drifting"),
 		Data.DwellTime);
 
-	Controller->MoveToLocation(Data.Destination, Data.AcceptanceRadius, true, true, false, false);
+	Controller->MoveToLocation(Data.Destination, Data.bAtFind ? FMath::Min(Data.AcceptanceRadius, 25.f) : Data.AcceptanceRadius, true, true, false, false);
 	return EStateTreeRunStatus::Running;
 }
 
@@ -3022,7 +3369,7 @@ EStateTreeRunStatus FViperWanderTask::Tick(FStateTreeExecutionContext& Context, 
 			}
 			else
 			{
-				Controller->MoveToLocation(Data.Destination, Data.AcceptanceRadius, true, true, false, false);
+				Controller->MoveToLocation(Data.Destination, Data.bAtFind ? FMath::Min(Data.AcceptanceRadius, 25.f) : Data.AcceptanceRadius, true, true, false, false);
 				return EStateTreeRunStatus::Running;
 			}
 		}
@@ -3032,6 +3379,32 @@ EStateTreeRunStatus FViperWanderTask::Tick(FStateTreeExecutionContext& Context, 
 	// errand; stopping to look is what makes it read as having gone to see something.
 	if (Data.bArrived)
 	{
+		// But not out of the leader's sight: if she cannot see them while they stand still, the look
+		// is over - the player must never wonder where she has gone. (The spot was chosen to be in
+		// sight; this is the net for when it is not after all.)
+		if (Data.Leader && Data.Leader->GetVelocity().Size2D() <= 20.f && !Controller->LineOfSightTo(Data.Leader))
+		{
+			Data.OutOfSightTime += DeltaTime;
+			if (Data.OutOfSightTime >= 1.f)
+			{
+				const FVector Here = Pawn->GetActorLocation();
+				const FVector Feet = Here - FVector(0.f, 0.f, Pawn->GetSimpleCollisionHalfHeight());
+				UE_CLOG(ViperCompanionStateTree::DebugLevel() > 0, LogViperCompanion, Log,
+					TEXT("wander | OUT OF YOUR SIGHT at the find, coming back (%.0f from the spot; from here: corridor=%d eyes=%d; spot z %.0f vs feet z %.0f)"),
+					FVector::Dist2D(Here, Data.Destination),
+					ViperCompanionStateTree::CorridorClear(Pawn->GetWorld(), Data.Leader->GetActorLocation() + FVector(0.f, 0.f, 60.f),
+						Feet + FVector(0.f, 0.f, 100.f), 35.f, Data.Leader, Pawn) ? 1 : 0,
+					Pawn->GetWorld()->LineTraceTestByChannel(Feet + FVector(0.f, 0.f, 160.f), Data.Leader->GetActorLocation(),
+						ECC_Visibility, FCollisionQueryParams(SCENE_QUERY_STAT(ViperOutOfSightLog), false, Pawn)) ? 0 : 1,
+					Data.Destination.Z, Feet.Z);
+				return EStateTreeRunStatus::Succeeded;
+			}
+		}
+		else
+		{
+			Data.OutOfSightTime = 0.f;
+		}
+
 		// Gaze-leading: find -> leader -> find. Looking from a thing to you and back is how one
 		// person shows another something without a word; it is also what tells the player that
 		// this is something worth coming over to. Head only: the body stays on the find.
@@ -3065,7 +3438,9 @@ EStateTreeRunStatus FViperWanderTask::Tick(FStateTreeExecutionContext& Context, 
 		return Data.DwellCountdown <= 0.f ? EStateTreeRunStatus::Succeeded : EStateTreeRunStatus::Running;
 	}
 
-	const bool bWithinRadius = FVector::Dist2D(Pawn->GetActorLocation(), Data.Destination) <= Data.AcceptanceRadius;
+	// At a find, close to the spot that was checked: 60 cm off it, by a corner, is already behind the wall.
+	const bool bWithinRadius = FVector::Dist2D(Pawn->GetActorLocation(), Data.Destination)
+		<= (Data.bAtFind ? FMath::Min(Data.AcceptanceRadius, 25.f) : Data.AcceptanceRadius);
 	// Path finished (arrived, or gave up): either way the walking part is over.
 	const bool bPathDone = Controller->GetMoveStatus() == EPathFollowingStatus::Idle;
 

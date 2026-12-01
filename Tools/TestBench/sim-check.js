@@ -60,7 +60,7 @@ const run = new Function(src + "\n;return { P, comp, leader, metrics, stepLeader
   " updateLeaderAttention, resetSim, V, len, dist," +
   " setDrive(m){ driveMode = m; }, setLook(v){ lookAtCompanion = v; }, setLookClue(v){ lookAtClue = v; }," +
   " setMouse(x, y){ mouseWorld = (x === null) ? null : V(x, y); }, now(){ return simTime; }," +
-  " applyMap, companionConfig, leaderSees, leaderSeesHer, setLeaderSpeed(v){ leaderWalkSpeed = v; } };");
+  " applyMap, companionConfig, leaderSees, leaderSeesHer, seenFromYou, setLeaderSpeed(v){ leaderWalkSpeed = v; } };");
 const sim = run();
 
 /**
@@ -73,6 +73,8 @@ const OPEN_MAP = { route: [[300, 1500], [2700, 1500]], obstacles: [], props: [] 
 // no longer roams at all, so the RoamArea phases need something there.
 // The case from the browser screenshot: she is the far side of a wall from the spot beside you.
 const WALL_MAP = { route: [[600, 1000], [2000, 1000]], obstacles: [[700, 820, 40, 380]], props: [[330, 760]] };
+// The video case: you stand still one side of a wall, she is the other side, neither moves.
+const BEHIND_MAP = { route: [[620, 1000], [2000, 1000]], obstacles: [[480, 880, 300, 40]], props: [] };
 const ROOM_MAP = { route: [[300, 1500], [2700, 1500]], obstacles: [],
                    props: [[700, 1250], [620, 1820], [950, 1600]] };
 // Walls 60 thick at y 640 and y 980: 220 cm free between them (y 760-980), from x 200 to x 2600.
@@ -102,6 +104,9 @@ function scenario() {
       before: () => { sim.setLookClue(false); sim.applyMap(WALL_MAP); sim.P.RoamIdleTime = 999;
                       sim.leader.p = sim.V(600, 1000); sim.comp.p = sim.V(820, 1000); sim.comp.v = sim.V(0, 0);
                       sim.setLookClue(true); } },
+    { label: "you stand still, she is behind a wall", secs: 14, drive: "stand", look: false, behindWall: true,
+      before: () => { sim.setLookClue(false); sim.applyMap(BEHIND_MAP); sim.P.RoamIdleTime = 999;
+                      sim.leader.p = sim.V(620, 1000); sim.comp.p = sim.V(640, 800); sim.comp.v = sim.V(0, 0); } },
     { label: "...back to the ordinary map", secs: 1, drive: "stand", look: false,
       before: () => { sim.setLookClue(false); sim.applyMap(sim.DEFAULT_MAP || ROOM_MAP); sim.P.RoamIdleTime = 8; } },
     { label: "...and look away from it", secs: 4, drive: "stand", look: false,
@@ -295,6 +300,9 @@ function scenario() {
       .map(k => `${k} ${sim.comp.headLog[k] - (base.head[k] || 0)}x`);
     const followT = Object.values(headTime).reduce((a, b) => a + b, 0);
     if (followT > 1) extra.push(`head: ahead ${(100 * (headTime.ahead || 0) / followT).toFixed(0)}%, on you ${(100 * ((headTime["check-in"] || 0) + (headTime.approach || 0) + (headTime["found again"] || 0)) / followT).toFixed(0)}%` + (heads.length ? ` [${heads.join(", ")}]` : ""));
+    if (phase.behindWall) {
+      extra.push(`ends ${sim.dist(sim.comp.p, sim.leader.p).toFixed(0)} from you, you can see her: ${sim.seenFromYou(sim.comp.p) ? "yes" : "NO"}`);
+    }
     if (phase.shareFar || phase.label === "you study a clue") {
       extra.push(`ends ${sim.dist(sim.comp.p, sim.leader.p).toFixed(0)} from you` + (sim.comp.joinSpot ? `, joined at ${sim.dist(sim.comp.joinSpot, sim.leader.p).toFixed(0)}` : ", no join")
                  + `, you can see her: ${sim.leaderSeesHer(sim.comp.p) ? "yes" : "NO"}`);

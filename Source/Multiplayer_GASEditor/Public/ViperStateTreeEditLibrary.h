@@ -147,7 +147,8 @@ public:
 
 	/**
 	 * Sets one property of a node's instance data from text, as the details panel would - e.g.
-	 * NodeKind "Task", index 0, "DwellTime", "3.0". NodeKind is "Condition", "Task" or "Transition[N]".
+	 * NodeKind "Task", index 0, "DwellTime", "3.0". NodeKind is "Condition", "Task", "Consideration",
+	 * "Transition[N]", or "Evaluator" / "GlobalTask" (these two ignore StatePath).
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
 	static FString SetNodeProperty(UStateTree* StateTree, const FString& StatePath, const FString& NodeKind,
@@ -156,4 +157,89 @@ public:
 	/** Compiles the tree (what the editor does on save) and returns the compiler's messages. */
 	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
 	static FString CompileStateTree(UStateTree* StateTree);
+
+	/*----------------------------- Building a tree from scratch -----------------------------*/
+
+	/**
+	 * Creates a new StateTree asset that runs on a UStateTreeAIComponent (schema "StateTree AI
+	 * Component"), with one empty "Root" state, compiles it and saves it. Fails if the asset exists.
+	 *
+	 * @param AssetPath             Package path and name, e.g. "/Game/AI/Buddy/ST_Buddy".
+	 * @param AIControllerClassPath AI controller the tree runs on, e.g.
+	 *                              "/Script/Multiplayer_GAS.ViperBuddyAIController" (empty = AAIController).
+	 * @param ContextActorClassPath Pawn the tree drives, e.g. "/Script/Multiplayer_GAS.ViperBuddyCharacter"
+	 *                              (empty = APawn). Setting both lets bindings reach their properties.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
+	static FString CreateStateTree(const FString& AssetPath, const FString& AIControllerClassPath,
+		const FString& ContextActorClassPath);
+
+	/**
+	 * Adds an empty state.
+	 *
+	 * @param ParentPath       Parent state, e.g. "Root". Empty = a new top-level subtree.
+	 * @param Name             Must not clash with a sibling.
+	 * @param StateType        State, Group, Linked, LinkedAsset or Subtree.
+	 * @param InsertBeforeName Sibling to insert in front of (children are tried in order). Empty = last.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
+	static FString AddState(UStateTree* StateTree, const FString& ParentPath, const FString& Name,
+		const FString& StateType, const FString& InsertBeforeName);
+
+	/** Removes a state with all its children and every binding into their nodes. */
+	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
+	static FString RemoveState(UStateTree* StateTree, const FString& StatePath);
+
+	/**
+	 * Sets a property of the state itself from text, as the details panel would. Useful ones:
+	 * Name, Type, SelectionBehavior (TrySelectChildrenInOrder, TrySelectChildrenAtRandom,
+	 * TrySelectChildrenWithHighestUtility, TrySelectChildrenAtRandomWeightedByUtility, TryEnterState,
+	 * TryFollowTransitions), Weight (utility multiplier), Tag, Description, bEnabled.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
+	static FString SetStateProperty(UStateTree* StateTree, const FString& StatePath, const FString& PropertyName,
+		const FString& ValueText);
+
+	/**
+	 * Adds a node of any type the schema allows, by struct name - e.g. "StateTreeRunEnvQueryTask",
+	 * "StateTreeDelayTask", "StateTreeCompareFloatCondition", "StateTreeConstantConsideration", or one
+	 * of the project's own nodes. The leading F is optional.
+	 *
+	 * @param NodeKind Task, Condition (enter), Consideration (utility), Transition[N] (a condition of
+	 *                 the N-th transition), Evaluator or GlobalTask (these two ignore StatePath).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
+	static FString AddNode(UStateTree* StateTree, const FString& StatePath, const FString& NodeKind,
+		const FString& StructName);
+
+	/**
+	 * Binds one input of a node to a source, replacing any binding it had. Source is
+	 * "<Context>.<Property>" for a context object of the schema - e.g. "AIController.DistanceToLeader"
+	 * or "Actor.BuddyStateTree" - or "Evaluator.<Property>" / "GlobalTask[N].<Property>".
+	 * NodeKind as in SetNodeProperty.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
+	static FString BindProperty(UStateTree* StateTree, const FString& StatePath, const FString& NodeKind,
+		int32 NodeIndex, const FString& TargetProperty, const FString& Source);
+
+	/**
+	 * Applies a whole configuration to a tree, compiles it and saves it: the browser lab's
+	 * Push to Unreal, through Remote Control. JSON:
+	 *   { "tree":   "/Game/AI/Buddy/ST_Buddy",
+	 *     "states": { "Root/Follow": true, ... },                       (enabled or not)
+	 *     "stateProps": [ { "state": "Root/Follow/Walk", "prop": "Weight", "value": "1" } ],
+	 *     "transitions": [ { "state": "Root/Idle", "index": 1, "enabled": true } ],
+	 *     "nodes":  [ { "state": "Root/Follow", "kind": "Task", "index": 0,
+	 *                   "prop": "AcceptableRadius", "value": "150" }, ... ] }
+	 * Returns one line per change and every error; nothing that fails stops the rest.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
+	static FString PushStateTreeConfig(const FString& ConfigJson);
+
+	/**
+	 * Switches one transition of a state on or off (a disabled transition is never taken). A step
+	 * that is switched off takes its way in with it: e.g. Root/Idle's "go to StepAside" transition.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Viper|StateTree")
+	static FString SetTransitionEnabled(UStateTree* StateTree, const FString& StatePath, int32 TransitionIndex, bool bEnabled);
 };

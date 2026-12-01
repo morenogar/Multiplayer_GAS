@@ -1,4 +1,4 @@
-"""Edits the structure of a StateTree asset over MCP: states, enter conditions and bindings.
+"""Builds and edits StateTree assets over MCP: create a tree, add states and nodes, conditions, bindings.
 
 Why this exists: the engine's ObjectTools can change values inside a StateTree but cannot see its
 bindings, and a condition that is not bound compares two constants. The work is done in C++ by
@@ -241,8 +241,8 @@ class ViperStateTreeTools(unreal.ToolsetDefinition):
 
         Args:
             asset_path: The StateTree asset.
-            state_path: e.g. Root/Follow/RoamArea.
-            node_kind: Condition, Task or Transition[N].
+            state_path: e.g. Root/Follow/RoamArea (ignored for Evaluator and GlobalTask).
+            node_kind: Condition, Task, Consideration, Transition[N], Evaluator or GlobalTask.
             node_index: Index of the node in that list.
             property_name: The C++ property name, e.g. DwellTime.
             value_text: The value as text, e.g. 3.0 or True.
@@ -264,3 +264,117 @@ class ViperStateTreeTools(unreal.ToolsetDefinition):
             'compiled OK' or 'ERROR: compile failed', followed by the compiler messages.
         """
         return _library().compile_state_tree(_tree(asset_path))
+
+    # ------------------------------------------------------------------ building from scratch
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def create_state_tree(asset_path: str, ai_controller_class_path: str = "", context_actor_class_path: str = "") -> str:
+        """Creates a new StateTree for a UStateTreeAIComponent with one empty Root state, compiles and saves it.
+
+        Args:
+            asset_path: New asset, e.g. /Game/AI/Buddy/ST_Buddy. Fails if it exists.
+            ai_controller_class_path: e.g. /Script/Multiplayer_GAS.ViperBuddyAIController (empty = AAIController).
+            context_actor_class_path: e.g. /Script/Multiplayer_GAS.ViperBuddyCharacter (empty = APawn).
+
+        Returns:
+            What was created, the compile result and whether it saved, or an ERROR line.
+        """
+        return _library().create_state_tree(asset_path, ai_controller_class_path, context_actor_class_path)
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def add_state(asset_path: str, parent_path: str, name: str, state_type: str = "State", insert_before_name: str = "") -> str:
+        """Adds an empty state under a parent.
+
+        Args:
+            asset_path: The StateTree asset.
+            parent_path: e.g. Root. Empty = a new top-level subtree.
+            name: Name of the new state (unique among its siblings).
+            state_type: State, Group, Linked, LinkedAsset or Subtree.
+            insert_before_name: Sibling to insert in front of. Empty = last.
+
+        Returns:
+            The new state's path and position, or an ERROR line.
+        """
+        return _library().add_state(_tree(asset_path), parent_path, name, state_type, insert_before_name)
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def remove_state(asset_path: str, state_path: str) -> str:
+        """Removes a state, its children and every binding into their nodes.
+
+        Args:
+            asset_path: The StateTree asset.
+            state_path: e.g. Root/Idle.
+
+        Returns:
+            What was removed, or an ERROR line.
+        """
+        return _library().remove_state(_tree(asset_path), state_path)
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def set_state_property(asset_path: str, state_path: str, property_name: str, value_text: str) -> str:
+        """Sets a property of a state from text: Name, Type, SelectionBehavior, Weight, Tag, Description, bEnabled...
+
+        Args:
+            asset_path: The StateTree asset.
+            state_path: e.g. Root.
+            property_name: e.g. SelectionBehavior.
+            value_text: e.g. TrySelectChildrenWithHighestUtility, or 1.5 for Weight.
+
+        Returns:
+            Old and new value, or an ERROR line.
+        """
+        return _library().set_state_property(_tree(asset_path), state_path, property_name, value_text)
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def add_node(asset_path: str, state_path: str, node_kind: str, struct_name: str) -> str:
+        """Adds a task, condition, utility consideration, evaluator or global task by its C++ struct name.
+
+        Args:
+            asset_path: The StateTree asset.
+            state_path: The state (ignored for Evaluator and GlobalTask).
+            node_kind: Task, Condition, Consideration, Transition[N], Evaluator or GlobalTask.
+            struct_name: e.g. StateTreeRunEnvQueryTask, StateTreeDelayTask, StateTreeConstantConsideration.
+
+        Returns:
+            The new node's index and name, or an ERROR line.
+        """
+        return _library().add_node(_tree(asset_path), state_path, node_kind, struct_name)
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def bind_property(asset_path: str, state_path: str, node_kind: str, node_index: int, target_property: str, source: str) -> str:
+        """Binds a node input to a context object property, an evaluator output or a global task output.
+
+        Args:
+            asset_path: The StateTree asset.
+            state_path: The state (ignored for Evaluator and GlobalTask targets).
+            node_kind: Condition, Task, Consideration, Transition[N], Evaluator or GlobalTask.
+            node_index: Index of the node in that list.
+            target_property: Input on the node, e.g. Left or TargetActor.
+            source: AIController.DistanceToLeader, Actor.<Property>, Evaluator.<Property> or GlobalTask[N].<Property>.
+
+        Returns:
+            The new binding, or an ERROR line.
+        """
+        return _library().bind_property(_tree(asset_path), state_path, node_kind, node_index, target_property, source)
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def set_transition_enabled(asset_path: str, state_path: str, transition_index: int, enabled: bool) -> str:
+        """Switches one transition of a state on or off.
+
+        Args:
+            asset_path: The StateTree asset.
+            state_path: e.g. Root/Idle.
+            transition_index: Index of the transition, as describe_state_tree lists them.
+            enabled: True to enable, False to disable.
+
+        Returns:
+            What changed, or an ERROR line.
+        """
+        return _library().set_transition_enabled(_tree(asset_path), state_path, transition_index, enabled)

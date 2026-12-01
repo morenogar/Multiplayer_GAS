@@ -198,11 +198,28 @@ bool AViperCompanionAIController::WasExaminedRecently(const AActor* InActor) con
 	return When && GetWorldTime() - *When <= ExaminedMemoryTime;
 }
 
-void AViperCompanionAIController::UpdateStayingPut(const FVector& LeaderLocation, float LoiterRadius, float DeltaTime)
+void AViperCompanionAIController::UpdateStayingPut(const FVector& LeaderLocation, float LoiterRadius, float DeltaTime,
+	float LeaderSpeed, float WalkOffSpeed, float WalkOffTime)
 {
 	if (LoiterRadius <= 0.f)
 	{
 		bStandAnchorValid = false;
+		LeaderStayingPutTime = 0.f;
+		LeaderWalkingTime = 0.f;
+		bHasPlantedSpot = false;
+		return;
+	}
+
+	// Walking off is not pottering about: walking on at a strolling pace for more than a moment
+	// gives up the spot straight away instead of once the leader is out of the circle. Leaving a
+	// 4 m circle at 300 cm/s took 1.3 s, and she stood there all that time while they walked off,
+	// so on a walk of a couple of seconds she never got beside them. A step or two is still
+	// shorter than WalkOffTime and still leaves her where she is.
+	LeaderWalkingTime = (WalkOffTime > 0.f && LeaderSpeed > WalkOffSpeed) ? LeaderWalkingTime + DeltaTime : 0.f;
+	if (WalkOffTime > 0.f && LeaderWalkingTime >= WalkOffTime)
+	{
+		LeaderStandAnchor = LeaderLocation;
+		bStandAnchorValid = true;
 		LeaderStayingPutTime = 0.f;
 		bHasPlantedSpot = false;
 		return;

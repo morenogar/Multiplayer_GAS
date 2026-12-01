@@ -12,6 +12,7 @@ The rules:
   - every find she picks is inside the player's view (LeaderViewHalfAngle 55)
   - never left far behind for long (gap > 15 m for more than 10 s), never stuck
 """
+import math
 import os
 import re
 import sys
@@ -45,7 +46,10 @@ def analyze(name):
     finds = []            # (t, actor, deg)
     visits = []           # (t, actor): finds she actually reached (a chosen find can be interrupted)
     pending = None
-    facts_dist = []       # (t, dist, leader moving)
+    facts_dist = []       # (t, dist, leader moving, investigating)
+    investigating = False # in Wander (going to / at a find): far away on purpose, not stuck
+    hidden_samples = []   # (t, leader standing and she cannot see them)
+    csv_rows = []         # (t, lx, ly, lspd, cx, cy, cspd) when the run logged csv
     t0 = None
     t_last = None
     for line in lines:
@@ -60,6 +64,17 @@ def analyze(name):
         if 'LogViperCompanion' not in line:
             continue
         body = line.split('LogViperCompanion: ', 1)[-1]
+        if body.startswith('csv,'):
+            f = body[4:].split(',')
+            try:
+                csv_rows.append(tuple(float(f[i]) for i in (0, 1, 2, 4, 5, 6, 8)))
+            except (ValueError, IndexError):
+                pass
+            continue
+        if body.startswith('wander | ENTER'):
+            investigating = True
+        elif body.startswith(('follow | ENTER', 'idlebreak | ENTER')):
+            investigating = False
         if body.startswith('follow | ENTER'):
             follow_enters.append(t)
         elif body.startswith('wander | nothing new'):
@@ -90,6 +105,12 @@ def analyze(name):
             counts['join: already close, stays'] += 1
         elif body.startswith('follow | JOIN: nowhere'):
             counts['join: nowhere in your view'] += 1
+        elif body.startswith('facts | SEARCH WIDER'):
+            counts['searches further afield'] += 1
+        elif body.startswith('follow | RELOCATE'):
+            counts['moves to another place by you'] += 1
+        elif body.startswith('follow | SPOT HIDDEN'):
+            counts['spot hidden by a wall, picks another'] += 1
         elif body.startswith('follow | STAYS'):
             counts['stays where she is'] += 1
         elif body.startswith('follow | PLANT'):
@@ -110,7 +131,9 @@ def analyze(name):
         elif body.startswith('facts | '):
             m = re.search(r'dist=(\d+) leaderSpd=(\d+) moving=(\d)', body)
             if m and t is not None:
-                facts_dist.append((t, float(m.group(1)), m.group(3) == '1'))
+                facts_dist.append((t, float(m.group(1)), m.group(3) == '1', investigating))
+                los = re.search(r'los=(\d)', body)
+                hidden_samples.append((t, m.group(3) == '0' and los is not None and los.group(1) == '0'))
                 if 'notices=1' in body:
                     counts['facts: you are looking at her'] += 1
                 if 'studying=1' in body:
@@ -160,19 +183,24 @@ def analyze(name):
                       ' every find inside your view (max %.0f deg)' % max(d for _, _, d in finds))
 
     run_start, longest = None, 0.0
-    for t, d, _ in facts_dist:
+    for t, d, _, _ in facts_dist:
         if d > 1500:
             run_start = run_start if run_start is not None else t
             longest = max(longest, t - run_start)
         else:
             run_start = None
-    maxgap = max((d for _, d, _ in facts_dist), default=0)
+    maxgap = max((d for _, d, _, _ in facts_dist), default=0)
     checks.append(('FAIL' if longest > 10 else 'PASS') +
                   ' never left behind long (max gap %.0f, longest beyond 15 m %.0fs)' % (maxgap, longest))
 
     stuck = 0.0
     window = []
-    for t, d, moving in facts_dist:
+    # Not while she is investigating: walking to a find 12 m off (the search grows to 15 m while you
+    # wait) is on purpose, she comes back after.
+    for t, d, moving, inv in facts_dist:
+        if inv:
+            window = []
+            continue
         window.append((t, d, moving))
         window = [w for w in window if t - w[0] <= 12.0]
         if len(window) >= 4 and all(not w[2] for w in window) and all(w[1] > 600 for w in window) \
@@ -180,6 +208,41 @@ def analyze(name):
             stuck = max(stuck, window[-1][0] - window[0][0])
     checks.append(('FAIL' if stuck else 'PASS') + ' never stuck far from a standing leader' +
                   (' (%.0fs)' % stuck if stuck else ''))
+
+    # Out of the leader's sight while they stand still: behind a wall, or tucked away at a find.
+    run_start, hidden_longest = None, 0.0
+    for t, hidden in hidden_samples:
+        if hidden:
+            run_start = run_start if run_start is not None else t
+            hidden_longest = max(hidden_longest, t - run_start)
+        else:
+            run_start = None
+    checks.append(('FAIL' if hidden_longest > 5 else 'PASS') +
+                  ' out of your sight while you stand at most 5 s (%.0fs)' % hidden_longest)
+
+    # Running round in circles: from the csv rows (Viper.Companion.Csv 1), her heading turning one way
+    # through 360 degrees while she moves and the leader stands. Only when the run recorded csv.
+    loops = 0
+    if csv_rows:
+        turned, last_yaw, prev = 0.0, None, None
+        for (t, lx, ly, lspd, cx, cy, cspd) in csv_rows:
+            if prev is not None and cspd > 80 and lspd < 20:
+                dx, dy = cx - prev[0], cy - prev[1]
+                if math.hypot(dx, dy) > 1.0:
+                    yaw = math.degrees(math.atan2(dy, dx))
+                    if last_yaw is not None:
+                        d = (yaw - last_yaw + 540) % 360 - 180
+                        if turned and ((d > 1 and turned < 0) or (d < -1 and turned > 0)):
+                            turned = 0.0
+                        turned += d
+                        if abs(turned) >= 360:
+                            loops += 1
+                            turned = 0.0
+                    last_yaw = yaw
+            else:
+                turned, last_yaw = 0.0, None
+            prev = (cx, cy)
+        checks.append(('FAIL' if loops > 1 else 'PASS') + ' no running round in circles by a standing leader (%d loops)' % loops)
 
     # Coming over to look with the leader is one walk; choosing a new spot again and again while
     # they stand looking at the same thing is going back and forth.

@@ -11,6 +11,7 @@
 #include "Engine/World.h"
 #include "TimerManager.h"
 #include "Misc/PackageName.h"
+#include "AI/ViperBuddyAIController.h"
 #include "AI/ViperCompanionAIController.h"
 #include "AI/ViperCompanionCharacter.h"
 #include "Player/ViperTestPilotController.h"
@@ -607,6 +608,50 @@ void AViperPlayerController::ViperAfter(const float Seconds, const FString& Comm
 		UE_LOG(LogViperCompanion, Log, TEXT("after | now: %s"), *Delayed);
 		ConsoleCommand(Delayed);
 	}), FMath::Max(Seconds, 0.01f), false);
+#endif
+}
+
+void AViperPlayerController::ViperSpawnBuddy()
+{
+#if !UE_BUILD_SHIPPING
+	UWorld* World = GetWorld();
+	const APawn* Me = GetPawn();
+	if (!World || !Me || !HasAuthority())
+	{
+		UE_LOG(LogViperCompanion, Warning, TEXT("ViperSpawnBuddy: needs a pawn, on the server."));
+		return;
+	}
+	UClass* BuddyClass = StaticLoadClass(APawn::StaticClass(), nullptr, TEXT("/Game/AI/Buddy/BP_Buddy.BP_Buddy_C"));
+	if (!BuddyClass)
+	{
+		UE_LOG(LogViperCompanion, Warning, TEXT("ViperSpawnBuddy: /Game/AI/Buddy/BP_Buddy not found."));
+		return;
+	}
+	// With a test pilot playing, Buddy goes with the pilot's pawn: that is the one walking about.
+	APawn* PilotPawn = nullptr;
+	for (AViperTestPilotController* Pilot : AViperTestPilotController::All(World))
+	{
+		if (Pilot && Pilot->GetPawn())
+		{
+			PilotPawn = Pilot->GetPawn();
+			break;
+		}
+	}
+	const APawn* Near = PilotPawn ? PilotPawn : Me;
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+	const FVector Location = Near->GetActorLocation() - Near->GetActorForwardVector() * 200.f;
+	APawn* Buddy = World->SpawnActor<APawn>(BuddyClass, Location, Near->GetActorRotation(), Params);
+	if (AViperBuddyAIController* BuddyBrain = Buddy ? Cast<AViperBuddyAIController>(Buddy->GetController()) : nullptr)
+	{
+		if (PilotPawn)
+		{
+			BuddyBrain->SetLeader(PilotPawn);
+		}
+	}
+	UE_LOG(LogViperCompanion, Log, TEXT("ViperSpawnBuddy: %s, following %s"), Buddy ? *Buddy->GetName() : TEXT("spawn failed"),
+		PilotPawn ? *PilotPawn->GetName() : TEXT("the nearest player"));
 #endif
 }
 

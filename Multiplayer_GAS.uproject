@@ -61,6 +61,10 @@
 			"Enabled": true
 		},
 		{
+			"Name": "EnvironmentQueryEditor",
+			"Enabled": true
+		},
+		{
 			"Name": "SteamSockets",
 			"Enabled": true
 		},

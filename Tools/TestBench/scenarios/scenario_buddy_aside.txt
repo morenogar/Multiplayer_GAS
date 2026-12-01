@@ -1,0 +1,23 @@
+Viper.Buddy.Debug 1
+ViperPilotStart
+ViperAfter 4 ViperSpawnBuddy
+ViperAfter 8 ViperPilotWander|700
+ViperAfter 12 ViperPilotWander|700
+ViperAfter 16 ViperPilotWander|700
+ViperAfter 20 ViperPilotWander|700
+ViperAfter 24 ViperPilotWander|700
+ViperAfter 28 ViperPilotWander|700
+ViperAfter 32 ViperPilotWander|700
+ViperAfter 36 ViperPilotWander|700
+ViperAfter 40 ViperPilotWander|700
+ViperAfter 44 ViperPilotWander|700
+ViperAfter 48 ViperPilotWander|700
+ViperAfter 52 ViperPilotWander|700
+ViperAfter 56 ViperPilotWander|700
+ViperAfter 60 ViperPilotWander|700
+ViperAfter 64 ViperPilotWander|700
+ViperAfter 68 ViperPilotWander|700
+ViperAfter 72 ViperPilotWander|700
+ViperAfter 76 ViperPilotWander|700
+ViperAfter 80 ViperPilotWander|700
+ViperAfter 84 ViperPilotStop

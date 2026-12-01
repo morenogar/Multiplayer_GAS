@@ -222,6 +222,14 @@ public:
 	UFUNCTION(Exec)
 	void ViperAfter(float Seconds, const FString& Command);
 
+	/**
+	 * Spawns Buddy (/Game/AI/Buddy/BP_Buddy) two metres behind your pawn, for trying it out without
+	 * placing it in the level. 'summon' cannot: it only finds classes already loaded.
+	 * Server only (single player, or the listen server's own console). Test tooling; not in Shipping.
+	 */
+	UFUNCTION(Exec)
+	void ViperSpawnBuddy();
+
 	UFUNCTION(Exec)
 	void ViperPilotInteract();
 

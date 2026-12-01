@@ -353,10 +353,124 @@ Analizador: nueva comprobación "viene a mirar contigo como mucho 6 veces"; "nun
 cosa" cuenta ahora las cosas a las que llegó (una elegida e interrumpida puede volver a elegirse);
 el ángulo de vista vale 180 por defecto, como en el juego.
 
+### Parada detrás de un muro estando tú quieto (29-11)
+
+Captura y vídeo del diseñador: en *WalkWithYou*, tú quieto a un lado de un muro y ella al otro
+("search"), sin moverse. Causas y arreglos:
+
+- Su sitio junto a ti (PLANT, "se queda donde está", el empujón) no comprobaba que la vieras; la
+  web además lo validaba desde ella y no desde ti. Ahora todos piden un pasillo libre desde donde
+  estás (`LeaderSeesSpot`: tu cuerpo → su pecho, de cuerpo de ancho, **y** sus ojos → tú, que es lo
+  que mide `bHasLineOfSightToLeader`). Si el sitio queda tapado más de 0,75 s (te has movido), elige
+  otro (`follow | SPOT HIDDEN`). Web: igual, y con un muro entre ella y su sitio va por la ruta.
+- Al investigar elegía un sitio que solo veía tu **cámara** (por encima del hombro), no tu cuerpo, y
+  luego se quedaba haciendo pausas allí sin verte. Ahora el sitio tiene que verse también desde ti,
+  IdleBreak (entrada y la transición desde WalkWithYou) pide `bHasLineOfSightToLeader`, y si al
+  mirar algo te pierde de vista 1,5 s con tú quieto, lo deja y vuelve (`wander | OUT OF YOUR SIGHT`).
+- `sim-check`: caso "you stand still, she is behind a wall" (termina a la vista). Analizador: nueva
+  comprobación "fuera de tu vista con tú quieto más de 5 s".
+Copia previa del asset: `Backups/ST_Companion_2026-11-29_1545_antes-idle-visible.uasset`.
+Además, al ir a una pista llega a 25 cm del sitio comprobado (no 60: junto a una esquina 60 cm ya
+es detrás del muro). Batería final (`battery_near.txt`, 6 partidas): el caso de "parada tras un muro"
+ya no aparece. Quedan dos avisos del analizador que **no** son eso: (1) en `explore` el jugador
+corre lejos y se para, y ella tarda ~8 s en llegar por un camino de 54 m (correcto; la
+comprobación debería excluir cuando ella se está acercando); (2) en `walk`, con el jugador quieto,
+ella corrió ~2 s **alejándose** de 2 a 9 m en modo "steer" y volvió (`run_near_walk`, 15.31.41).
+Es un fallo de dirección al ir en línea recta, anterior a lo de hoy - probablemente la "excursión
+intermitente" del punto 4 de Pendiente. Sin arreglar.
+
+### Corría al revés y daba vueltas (30-11)
+
+Las dos "patologías viejas" del punto 4 de Pendiente, encontradas con el log ampliado de
+`follow | mode=steer` (`planted`, `join`, `clear`, `velVsGoal`, `steerVsGoal`) y el CSV
+(`Viper.Companion.Csv 1`, ahora activo en los escenarios de la batería):
+
+1. **Corría alejándose** (2-9 m con el jugador quieto, la "excursión"): al pasarse un paso de su
+   sitio, el objetivo quedaba justo detrás, y el suavizado de la dirección mezclaba vectores
+   (`VInterpTo` + normalizar): la mezcla de un rumbo con su opuesto devuelve el mismo rumbo, así
+   que no se daba la vuelta nunca (`steerVsGoal=180`). Ahora gira el rumbo por ángulo
+   (`FindDeltaAngleDegrees`), que a 180° elige un lado y da la vuelta. Web: igual. Resultado: muestras
+   corriendo exactamente al revés, de 125 a 0 en 4 partidas.
+2. **Vueltas en círculo** alrededor de su sitio (una cada 1,3 s a 45 cm, hasta 46 por partida):
+   `DistanceToGoal` era 3D, y el objetivo está proyectado al navmesh (suelo) mientras ella es el
+   centro de la cápsula, ~90 cm más arriba: nunca bajaba del margen de parada (55) y orbitaba a
+   plena intención. Ahora es 2D. La web ya era 2D (por eso allí casi no pasaba).
+
+Analizador: comprobación nueva "no dar vueltas con el jugador quieto" (a partir del CSV).
+Resultado en el juego: vueltas por partida (CSV) de 36/5/12/46 a 1/0/1/0, y esas dos con el jugador
+paseando; con el jugador quieto, 0. El sitio junto a una pista se comprueba también desde 40 cm a
+cada lado (no acaba exacta en el punto) y la red "te pierde de vista en una pista" salta a 1 s.
+Batería final (`battery_final.txt`, 6 partidas): **0 fallos**, 0 vueltas, máximo 2 s sin verte con
+tú quieto. El punto 4 de Pendiente (excursión y atascos) queda resuelto en lo que se ha podido
+reproducir.
+
+### No quedarse clavada mientras esperas (30-11)
+
+Antes, una vez mirado todo lo cercano, se quedaba en el mismo punto haciendo IdleBreak hasta que
+te movías. Ahora, mientras sigas quieto (sin límite de tiempo, como pidió el diseñador):
+
+1. **Busca más lejos**: con 6 s sin nada nuevo, el área crece a pasos (6 → 10,5 → 15 m:
+   `FindSearchRadiusMax`, `FindSearchGrowAfter`, `FindSearchGrowStep` en el evaluador; salida
+   `CurrentSearchRadius`, a la que están enlazados `MaxLeashFromLeader` y `WanderRadius` de RoamArea).
+   Sigue la regla de siempre: solo lo que verías al girarte, y sitios donde la veas. Al irte, vuelve a 6 m.
+2. **Se cambia de sitio**: sin nada que mirar, cada 8-15 s (`RelocateInterval` en Follow Leader)
+   elige otro sitio a tu alrededor que veas, a 1,2 m o más del anterior (`follow | RELOCATE`).
+
+Panel de la web: "looks further afield" (con hasta dónde y cada cuánto) y "Moves to another place by
+you"; Push los manda. Batería (`battery_busy.txt`, 6 partidas): **0 fallos**; investiga 2-7 cosas
+por partida (antes 1-4), busca más lejos 2-6 veces y se recoloca hasta 4.
+Copia previa del asset: `Backups/ST_Companion_2026-11-30_1130_antes-buscar-mas.uasset`.
+
 **No implementado (necesita assets):** pequeños movimientos (cambiar el peso, cruzar los brazos),
 apoyarse o sentarse (animaciones y puntos en el nivel), comentar según cómo te mueves (voces),
 sincronizar el paso (Animation Blueprint), guiar hacia un sitio (no hay momento en el juego en
 que ella vaya delante).
+
+### A tu lado al andar (30-11)
+
+Queja: "cuando me muevo rara vez se pone a mi lado". Medido con el CSV (`beside.py` y `lag.py` en
+el scratchpad): andando, ella iba 2-4 m por detrás de ti y a tu lado solo ~30 % del tiempo. Causas y
+arreglos (C++ y web igual):
+
+1. **No soltaba su sitio al arrancar.** El sitio elegido con el jugador quieto (`planted`) solo se
+   soltaba al salir de `SettleLoiterRadius` (4 m): 1,3 s parada mientras te ibas. Nuevo en Follow
+   Leader: `WalkOffSpeed` (150 cm/s) y `WalkOffTime` (0,6 s): andando seguido ese rato, suelta el
+   sitio y arranca contigo (`AViperCompanionAIController::UpdateStayingPut`). Los pasitos cortos
+   siguen sin arrastrarla.
+2. **Arrancaba tarde.** Con sitio para ir a tu lado y tú andando, el margen de arranque baja de
+   320 a 150 cm (parada 100).
+3. **Cruzaba por detrás de ti.** El reloj del cambio de hombro (`SideSwapInterval`) corría también
+   parados y saltaba al arrancar. Ahora al echar a andar el lado es el que ella ya ocupa, y el reloj
+   solo corre andando.
+4. **Tardaba en ponerse a tu altura.** Más de 1,5 m por detrás del hueco: hasta 2× tu velocidad
+   (antes 1,6×); en el tramo final recorta 2 cm/s por cm (antes 1).
+5. **Pasillos.** `SideBySideMinWidth` 400 → 300, y en pasillos estrechos el hueco de al lado se
+   acerca (como mucho media anchura libre, mínimo 110 cm).
+
+Arreglos de paso:
+- **Vueltas con el jugador quieto** (5 en `run_beside_sprint`): arrancó apartándose (margen de parada 30) y
+  el objetivo pasó a ser su sitio (55) sin actualizar el margen. Ahora el margen se ensancha, y además
+  una red: cerca del objetivo y yendo a más de 60° de él durante 0,8 s = ha llegado (`follow | ORBIT`).
+- **Escondida tras una esquina en un pasillo estrecho** (18 s en `run_beside6_stopgo`):
+  `PickStandingSpot` no encontraba sitio ancho y visible y se quedaba en el hueco tapado. Plan B
+  `PickVisibleOnWayToLeader`: por el camino de navegación hacia ti, el primer punto fuera de tu
+  espacio personal desde el que la ves (`follow | NOWHERE ROOMY`). Si falla, reintenta cada 0,5 s.
+- Analizador: "atascada lejos" ya no cuenta el tiempo investigando (Wander), porque la búsqueda
+  ampliada la lleva a pistas a 12 m a propósito.
+
+Resultado (`battery_beside2` antes → `battery_beside6`/`battery_beside7` después; varía bastante entre
+partidas porque el piloto es aleatorio):
+
+| partida | a tu lado antes | después (6 / 7) | justo detrás antes → después |
+|---|---|---|---|
+| walk | 28 % | 42 / 34 % | 38 → 25 / 19 % |
+| explore | 33 % | 39 / 22 %* | 31 → 23 / 28 % |
+| stopgo | 32 % | 34 / 42 % | 28 → 20 / 22 % |
+| sprint | 32 % | 47 / 33 % | 15 → 26 / 28 % |
+
+\* explore 7 tuvo pocas muestras andando (439). Batería 7: 7 partidas, **0 fallos** con el analizador
+corregido, 0 vueltas, máximo 3 s sin verte estando tú quieto. Sigue sin estar a tu lado en paseos
+muy cortos (< 2 s): arrancar le cuesta ~0,5 s (tiempo de reacción 0,35 s + aceleración).
 
 ## 4. Pendiente
 

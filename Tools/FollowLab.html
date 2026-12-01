@@ -421,6 +421,14 @@ const GROUPS = [
       h:"LeaderViewHalfAngle. 45 is a 90-degree camera; a little more counts the corner of your eye." },
     { k:"StandViewHalfAngle", t:"Wherever she goes, you can see her by turning: within", min:15, max:180, step:5, v:180, u:"° each side", tree:true,
       h:"StandViewHalfAngle (investigating) and JoinViewHalfAngle (coming to look with you): the spot she walks to needs a clear way from where you stand to her, 35 cm either side (not one thin ray) - stand still, turn round, and you see her. 180 is all round: behind you is fine. Lower it to keep her on your screen. If the spot next to a find fails, she tries round the find; coming to look with you she tries beside you first, then further forward." },
+    { k:"fSearchWider", t:"...and looks further afield when nothing is left close by", b:true, v:true, tree:true, feature:true,
+      h:"FindSearchRadiusMax / FindSearchGrowAfter / FindSearchGrowStep on the evaluator: with nothing new to look at for a few seconds while you stay put, the area grows a step at a time (6, 10.5, 15 m by default), still only things you could see and spots where you see her. Back to the near area when you walk off." },
+    { k:"SearchRadiusMax", t:"...out to", min:600, max:3000, step:50, v:1500, u:"cm", tree:true },
+    { k:"SearchGrowAfter", t:"...a step after", min:1, max:30, step:0.5, v:6, u:"s", tree:true },
+    { k:"fRelocate", t:"Moves to another place by you now and then while you wait", b:true, v:true, tree:true, feature:true,
+      h:"RelocateInterval on Follow Leader: with nothing to go and look at, every 8-15 s she moves to another spot near you that you can see her at, at least 1.2 m from the last. Standing on one spot for minutes read as switched off." },
+    { k:"RelocateMin", t:"...every", min:2, max:60, step:1, v:8, u:"s", tree:true },
+    { k:"RelocateMax", t:"...to", min:2, max:90, step:1, v:15, u:"s", tree:true },
     { k:"fRoamLeaveEarly", t:"...and drops it as soon as you walk off", b:true, v:true, tree:true, feature:true,
       h:"LeaveAreaConfirmTime on the evaluator. Off: she keeps at it until you have crossed the whole area." },
     { k:"fGazeLead", t:"...pointing out what she finds with her eyes", b:true, v:true, tree:true, feature:true,
@@ -485,9 +493,9 @@ const GROUPS = [
       h:"How long you have to have been in one place before she chooses somewhere to stand rather than just stopping. Without it every two-second pause on a walk has her reposition, which reads as fidgeting." },
     { k:"SettleBearingSpread", t:"Plants herself up to", min:0, max:150, step:5, v:105, u:"deg off behind",
       h:"Once you have stopped somewhere she picks a spot and stays at it. 0 is always dead behind you, which is where she always ended up; bigger lets her stand off to one side or the other. Rolled afresh each time you settle somewhere new." },
-    { k:"SideBySideMaxLeaderSpeed", t:"Walks beside you below", min:0, max:600, step:10, v:220, u:"cm/s",
+    { k:"SideBySideMaxLeaderSpeed", t:"Walks beside you below", min:0, max:600, step:10, v:450, u:"cm/s",
       h:"Strolling slowly in the open, people walk side by side. Faster than this (or with walls close) she keeps the ordinary slot." },
-    { k:"SideBySideMinWidth", t:"...when the open width is over", min:100, max:1200, step:25, v:400, u:"cm",
+    { k:"SideBySideMinWidth", t:"...when the open width is over", min:100, max:1200, step:25, v:300, u:"cm",
       h:"Free width across your heading, measured a few times a second and smoothed." },
     { k:"SideBySideAngle", t:"Beside you means", min:0, max:90, step:1, v:75, u:"° off behind" },
     { k:"SideBySideDistance", t:"...at", min:80, max:400, step:5, v:170, u:"cm" },
@@ -600,6 +608,8 @@ const GROUPS = [
       h:"0 solves for distance alone." },
     { k:"StrollCatchUpFactor", t:"Catching up a stroller, at most x walk", min:0, max:4, step:0.1, v:1.6, u:"",
       h:"While you stroll (moving, slower than the side-by-side speed), she catches up with a quickened step, not a sprint. 0 off." },
+    { k:"StrollMaxLeaderSpeed", t:"...counts as strolling below", min:0, max:600, step:10, v:220, u:"cm/s",
+      h:"StrollMaxLeaderSpeed: below this you are strolling, for the catch-up cap above. Its own value now - walking beside you at a normal pace must not cap her catching up." },
     { k:"StrollCatchUpMaxGap", t:"...unless further than", min:0, max:3000, step:50, v:1100, u:"cm",
       h:"Left further behind than this she may still run." },
     { k:"PaceMatchTolerance", t:"Just match pace within", min:0, max:600, step:10, v:260, u:"cm",
@@ -1265,7 +1275,7 @@ function openestDirection(from, max, preferYaw, bias) {
  */
 // The Wander task, both ways the tree uses it: RoamArea passes the area (anchor, RoamRadius);
 // WanderOff passes her own feet, its own radius and a leash from you - the "drifting" walk.
-function pickRoamPoint(centre = leader.anchor, radius = P.RoamRadius, leash = Infinity) {
+function pickRoamPoint(centre = leader.anchor, radius = (comp.searchRadius || P.RoamRadius), leash = Infinity) {
   // AvoidLeaderPathLength: while you are walking, not a spot in the cone ahead of you.
   const heading = norm(leader.v);
   const avoidPath = P.RoamAvoidPathLength > 0 && len(leader.v) > P.KeepWalkingLeaderSpeed && len(heading) > 1e-6;
@@ -1412,6 +1422,31 @@ function leaderSees(pt) {
 }
 
 /** LeaderCanSeeStanding: on your screen (StandViewHalfAngle) and a clear way 35 cm either side of the line to her. */
+/** LeaderSeesSpot: you see her standing there by turning - a body-wide clear line from where you stand. */
+/** PickVisibleOnWayToLeader: nowhere roomy in view (a narrow passage round a corner) - walking her
+ *  way to you back from your end, the first point outside your personal space that you can see. */
+function visibleOnWayToLeader() {
+  const legs = findPath(comp.p, leader.p);
+  if (!legs) return null;
+  const pts = [V(comp.p.x, comp.p.y), ...legs];
+  let checks = 0;
+  for (let i = pts.length - 1; i > 0 && checks < 40; i--) {
+    const a = pts[i], b = pts[i - 1], L = dist(a, b);
+    for (let s = 0; s < L && checks < 40; s += 50) {
+      const q = add(a, mul(sub(b, a), L > 1e-6 ? s / L : 0));
+      if (dist(q, leader.p) < P.PersonalSpaceRadius) continue;
+      checks++;
+      if (seenFromYou(q)) return q;
+    }
+  }
+  return null;
+}
+
+function seenFromYou(pt) {
+  const d = norm(sub(pt, leader.p)), across = V(-d.y * 35, d.x * 35);
+  return sightClear(leader.p, pt) && sightClear(leader.p, add(pt, across)) && sightClear(leader.p, sub(pt, across));
+}
+
 function leaderSeesHer(pt) {
   const off = Math.abs(angleDelta(leader.lookYaw, yawOf(sub(pt, leader.p))));
   if (off > P.StandViewHalfAngle) return false;
@@ -1422,7 +1457,21 @@ function leaderSeesHer(pt) {
 /** NumThingsToExamine on the evaluator: things round the anchor she has not looked at recently, and you can see. */
 function thingsToExamine() {
   if (P.RoamRadius <= 0 || simTime < (comp.roamBlockedUntil || 0)) return 0;   // BlockInvestigating
-  return PROPS.filter(o => dist(o, leader.anchor) <= P.RoamRadius && !examinedRecently(o) && leaderSees(o)).length;
+  const r = comp.searchRadius || P.RoamRadius;
+  return PROPS.filter(o => dist(o, leader.anchor) <= r && !examinedRecently(o) && leaderSees(o)).length;
+}
+
+/** CurrentSearchRadius on the evaluator: grows a step at a time while you stay put with nothing new. */
+function updateSearchRadius(dt, settled, found) {
+  if (!settled || !comp.searchRadius) { comp.searchRadius = P.RoamRadius; comp.nothingTime = 0; return; }
+  if (P.fSearchWider && !found && comp.searchRadius < P.SearchRadiusMax) {
+    comp.nothingTime = (comp.nothingTime || 0) + dt;
+    if (comp.nothingTime >= P.SearchGrowAfter) {
+      comp.nothingTime = 0;
+      comp.searchRadius = Math.min(P.SearchRadiusMax, comp.searchRadius + 450);
+      comp.searchGrows = (comp.searchGrows || 0) + 1;
+    }
+  } else comp.nothingTime = 0;
 }
 
 /**
@@ -1447,7 +1496,8 @@ function pickSettleSpot(fwd) {
       const b = sub(p, leader.p);
       if (freeWidthAcross(p, V(-b.y, b.x), P.MinStandWidth) < P.MinStandWidth) { comp.spotRejects.narrow++; continue; }
     }
-    if (!furthestClear(comp.p, p).clear) continue;
+    if (!seenFromYou(p)) continue;              // you see her there by turning: no wall between
+    if (!furthestClear(leader.p, p).clear) continue;
     return p;
   }
   return null;
@@ -1854,7 +1904,7 @@ function resetSim(keepTrace) {
   comp.moving = false; comp.intent = 0; comp.commanded = 0; comp.stop = P.StopFollowDistance;
   comp.smoothFwd = V(1, 0); comp.smoothSteer = V(0, 0);
   comp.side = 1; comp.targetSide = 1; comp.sinceSwap = 0; comp.pathing = false;
-  leader.lookYaw = 0; leader.loiterTime = 0; leader.anchor = V(start.x, start.y);
+  leader.lookYaw = 0; leader.loiterTime = 0; leader.anchor = V(start.x, start.y); leader.walkTime = 0; leader.walkOffAt = -1e9;
   comp.mode = "follow"; comp.lookedAt = 0; comp.lostLook = 0;
   comp.roaming = false; comp.stateTime = 0; comp.stateLen = 0; comp.stateDone = false;
   comp.sinceBreak = 0; comp.rnd = 0.5; comp.rndCountdown = 0;
@@ -1911,6 +1961,10 @@ function updateLeaderAttention(dt) {
   } else {
     leader.loiterTime += dt;
   }
+  // WalkOffSpeed / WalkOffTime (Follow Leader, kept on the controller): walking on at a strolling
+  // pace for a moment gives up her spot at once, and the plant delay starts again from then.
+  leader.walkTime = len(leader.v) > 150 ? (leader.walkTime || 0) + dt : 0;
+  if (leader.walkTime >= 0.6) leader.walkOffAt = simTime;
 
   // Studying something: the nearest thing to examine, which is what you test shared attention with.
   let clue = null;
@@ -2055,7 +2109,7 @@ function enterState(s) {
     const d = dist(comp.p, leader.p);
     const fwd = rot(V(1, 0), leader.yaw);
     const inWay = P.LeaderPathConeLength > 0 && inLeaderPathCone(fwd, comp.p, P.LeaderPathConeAngle, P.LeaderPathConeLength);
-    if (d <= P.StayWhereSheIsDistance && d >= P.PersonalSpaceRadius && !inWay && sightClear(comp.p, leader.p)) {
+    if (d <= P.StayWhereSheIsDistance && d >= P.PersonalSpaceRadius && !inWay && seenFromYou(comp.p)) {
       comp.spot = V(comp.p.x, comp.p.y);
       comp.standFace = null;
       comp.stays = (comp.stays || 0) + 1;
@@ -2152,6 +2206,7 @@ function stepCompanion(dt) {
     }
   }
   const settled = comp.roaming;
+  updateSearchRadius(dt, settled, (comp.toExamine || 0) > 0);
   const toExamine = thingsToExamine();
   comp.toExamine = toExamine;
 
@@ -2176,6 +2231,7 @@ function stepCompanion(dt) {
     wander:   () => P.fWanderOff && P.WanderOffAfter > 0 && !leaderMoving && comp.sinceBreak > P.WanderOffAfter
                     && comp.rnd < P.WanderOffChance,                               // WanderOff
     idle:     () => P.fIdleBreak && P.IdleBreakAfter > 0 && !leaderMoving && gap < P.IdleBreakMaxDistance
+                    && sightClear(comp.p, leader.p)   // bHasLineOfSightToLeader: not tucked away out of sight
                     && comp.sinceBreak > P.IdleBreakAfter,                          // IdleBreak
   };
   const select = () => ["approach", "rest", "share", "roam", "wander", "idle"].find(s => enter[s]()) || "follow";
@@ -2194,7 +2250,8 @@ function stepCompanion(dt) {
       giveWay = enter.approach() || enter.roam()
                 || (noticed && !leaderMoving)
                 || enter.share()
-                || (P.fIdleBreak && !leaderMoving && comp.sinceBreak > P.IdleBreakFromWalkAfter && gap < P.IdleBreakMaxDistance);
+                || (P.fIdleBreak && !leaderMoving && comp.sinceBreak > P.IdleBreakFromWalkAfter && gap < P.IdleBreakMaxDistance
+                    && sightClear(comp.p, leader.p));
   }
   if (giveWay) {
     const next = select();
@@ -2219,7 +2276,20 @@ function stepCompanion(dt) {
   const tooCloseToRest = comeToRest && P.PersonalSpaceRadius > 0 && gap < P.PersonalSpaceRadius;
 
   /* ----------------------------- the slot ---------------------------------- */
-  comp.sinceSwap += dt;
+  // Setting off: she walks on the side of you she is already on (no crossing behind you), and the
+  // side swap clock only runs while you walk (it used to fall due while you both stood).
+  // Walking with hysteresis (over 100 cm/s to start, under KeepWalking to stop), so a leader easing
+  // about the threshold is not "setting off" every other frame; and only when she is standing.
+  const leaderWalkingNow = comp.leaderWasWalking ? leaderSpeed > P.KeepWalkingLeaderSpeed : leaderSpeed > 100;
+  if (leaderWalkingNow && !comp.leaderWasWalking && len(comp.v) < 100) {
+    const h = norm(leader.v), rel = sub(comp.p, leader.p);
+    const across = h.x * rel.y - h.y * rel.x;
+    const herSide = across < 0 ? 1 : -1;     // side +1 puts the slot where this is negative
+    if (Math.abs(across) > 30 && herSide !== comp.targetSide) { comp.targetSide = herSide; comp.side = herSide; }
+    comp.sinceSwap = 0;
+  }
+  comp.leaderWasWalking = leaderWalkingNow;
+  if (leaderWalkingNow) comp.sinceSwap += dt;
   if (P.SideSwapInterval > 0 && comp.sinceSwap >= P.SideSwapInterval) {
     comp.sinceSwap = 0; comp.targetSide = -comp.targetSide;
   }
@@ -2247,7 +2317,7 @@ function stepCompanion(dt) {
     wantAngle = 0; wantDist = P.FormationDistance * 0.85;
   } else if (comp.leaderWidth > P.SideBySideMinWidth && leaderSpeed > P.KeepWalkingLeaderSpeed
              && leaderSpeed < P.SideBySideMaxLeaderSpeed) {
-    wantAngle = P.SideBySideAngle; wantDist = P.SideBySideDistance;
+    wantAngle = P.SideBySideAngle; wantDist = Math.min(P.SideBySideDistance, Math.max(110, 0.5 * comp.leaderWidth));   // closer in a narrower passage
   }
   if (comp.formAngle < 0 || P.FormationBlendTime <= 1e-4) {
     comp.formAngle = wantAngle; comp.formDist = wantDist;
@@ -2259,7 +2329,11 @@ function stepCompanion(dt) {
   }
 
   const slotDir = rot(mul(fwd, -1), comp.side * comp.formAngle);
-  let goal = add(add(leader.p, mul(slotDir, comp.formDist)), mul(leader.v, P.LeadTime));
+  // The lead ahead fades out as the shape turns into walking beside: a slot level with your
+  // shoulder pushed ahead by your pace put her 20 degrees in front of you at a walk.
+  const besideSpan = P.SideBySideAngle - P.FormationAngle;
+  const besideNow = besideSpan > 1e-4 ? clamp((comp.formAngle - P.FormationAngle) / besideSpan, 0, 1) : 0;
+  let goal = add(add(leader.p, mul(slotDir, comp.formDist)), mul(leader.v, P.LeadTime * (1 - besideNow)));
 
   let bearing = norm(sub(comp.p, leader.p));
   if (len(bearing) < 1e-6) bearing = mul(fwd, -1);
@@ -2271,7 +2345,8 @@ function stepCompanion(dt) {
   // drifted far enough across it that standing there is no longer being with you.
   const leaderLoitering = P.RoamLoiterRadius > 0
                           && dist(leader.p, leader.anchor) <= P.RoamLoiterRadius
-                          && leader.loiterTime >= P.SettlePlantDelay;
+                          && leader.loiterTime >= P.SettlePlantDelay
+                          && simTime - (leader.walkOffAt ?? -1e9) >= P.SettlePlantDelay;
   // The spot is the controller's in the game, so a glance or a look at something in between does
   // not lose it; it is only re-chosen while the follow task runs.
   if (!leaderLoitering) {
@@ -2281,6 +2356,10 @@ function stepCompanion(dt) {
                       && dist(comp.spot, leader.p) < P.PersonalSpaceRadius;
     const spotLeftBehind = comp.spot
                       && dist(comp.spot, leader.p) > P.StartFollowDistance + P.FormationDistance;
+    // A wall between you and her spot (you moved about): after a moment, a spot you can see her at.
+    comp.spotHidden = (comp.spot && !seenFromYou(comp.spot)) ? (comp.spotHidden || 0) + dt : 0;
+    const spotHidden = comp.spotHidden >= 0.75;
+    if (spotHidden) { comp.spotHidden = 0; comp.spotsHidden = (comp.spotsHidden || 0) + 1; }
 
     if (spotTaken) {
       // He has walked into where she was standing. The collision has already pushed her clear, so
@@ -2288,9 +2367,24 @@ function stepCompanion(dt) {
       // reads as dancing round him, and he bumps into her often now that they are bodies.
       const out = dist(comp.p, leader.p) > 1e-6 ? norm(sub(comp.p, leader.p)) : V(1, 0);
       const stepped = add(leader.p, mul(out, Math.max(P.PersonalSpaceRadius + 50, dist(comp.p, leader.p))));
-      comp.spot = placeOk(stepped) ? stepped : pickSettleSpot(fwd);
+      comp.spot = placeOk(stepped) && seenFromYou(stepped) ? stepped : pickSettleSpot(fwd);
       comp.standFace = null;
-    } else if (!comp.spot || spotLeftBehind) {
+    } else if (!comp.spot || spotLeftBehind || spotHidden
+               || (P.fRelocate && comp.spot && len(leader.v) <= P.KeepWalkingLeaderSpeed
+                   && simTime - (comp.spotSince || 0) >= (comp.relocateAfter || 1e9))) {
+      // RelocateInterval: been on this spot a while with nothing to go and look at - another place.
+      const last = comp.spot;
+      let next = null;
+      for (let i = 0; i < 4 && !next; i++) {
+        const q = pickSettleSpot(fwd);
+        if (q && (!last || dist(q, last) >= 120)) next = q;
+      }
+      if (last && next && simTime - (comp.spotSince || 0) >= (comp.relocateAfter || 1e9)) comp.relocations = (comp.relocations || 0) + 1;
+      comp.spot = next || pickSettleSpot(fwd) || visibleOnWayToLeader();
+      comp.spotSince = simTime;
+      comp.relocateAfter = lerp(P.RelocateMin, P.RelocateMax, Math.random());
+      comp.standFace = null;
+    } else if (false) {
       comp.spot = pickSettleSpot(fwd);
       comp.standFace = null;
     }
@@ -2427,14 +2521,33 @@ function stepCompanion(dt) {
   // A planted spot is a place, not a slot: the wide band that keeps the follow from stuttering
   // would leave her standing wherever the walk ended and the chosen bearing would never show.
   else if (comp.spot) { startBand = 90; stopBand = 55; jitterBand = 0; }
+  // Setting off together: with room to walk beside you and you walking off, she goes with you
+  // instead of waiting for the slot to be StartFollowDistance away (she set off late and spent
+  // short walks catching up from 2-4 m behind).
+  const besideSpanStart = P.SideBySideAngle - P.FormationAngle;
+  if (!strolling && comp.mode !== "approach" && !comp.spot && leaderSpeed > P.KeepWalkingLeaderSpeed
+      && besideSpanStart > 0 && (comp.formAngle - P.FormationAngle) / besideSpanStart > 0.5) {
+    startBand = Math.min(startBand, 150); stopBand = Math.min(stopBand, 100); jitterBand = Math.min(jitterBand, 30);
+  }
   // Stepping aside is a short, deliberate move: the wide band would swallow it whole.
   if (steppingAside) { startBand = Math.min(startBand, 40); stopBand = Math.min(stopBand, 30); jitterBand = 0; }
 
   const wasMoving = comp.moving;
   let wantStart = false;
   // A spot of her own behind a wall: the way there is round it, never "already there".
-  const wallBetween = (comp.mode === "share" && comp.joinSpot) && !lineClearForBody(comp.p, goal);
+  const wallBetween = ((comp.mode === "share" && comp.joinSpot) || (comp.mode === "follow" && comp.spot))
+                      && !lineClearForBody(comp.p, goal);
   if (wallBetween) { startBand = 0; stopBand = Math.min(stopBand, 30); jitterBand = 0; }
+  // The stop distance set when she set off is widened to the band of what she is doing now
+  // (stepping aside 30 -> her own spot 55); with the narrow one she ran round the spot at 44 cm.
+  if (comp.moving && stopBand > comp.stop) comp.stop = stopBand;
+  // Close to the goal and heading more than 60 deg off it for 0.8 s: that is arriving, not a loop.
+  if (comp.moving && !wallBetween && goalDist < Math.max(2.5 * stopBand, 120)) {
+    const sp = len(comp.v);
+    const around = sp > 1 && ((comp.v.x * (goal.x - comp.p.x) + comp.v.y * (goal.y - comp.p.y)) / (sp * Math.max(goalDist, 1))) < 0.5;
+    comp.orbitTime = around ? (comp.orbitTime || 0) + dt : 0;
+    if (comp.orbitTime >= 0.8) { comp.orbitTime = 0; comp.stop = Math.max(comp.stop, goalDist + 1); }
+  } else comp.orbitTime = 0;
   if (!comp.moving && goalDist > startBand) {
     wantStart = true;
   } else if (comp.moving && goalDist <= comp.stop) {
@@ -2502,13 +2615,25 @@ function stepCompanion(dt) {
       if (beside > 0) {
         const toGoal = sub(goal, comp.p);
         const alongErr = toGoal.x * fwd.x + toGoal.y * fwd.y;
-        target = clamp(target + beside * clamp(alongErr, -0.5 * leaderSpeed, 0.6 * leaderSpeed), P.WalkSpeed * 0.5, P.RunSpeed);
+        target = clamp(target + beside * clamp(2 * alongErr, -0.5 * leaderSpeed, 0.6 * leaderSpeed), P.WalkSpeed * 0.5, P.RunSpeed);
+      }
+    } else if (comp.mode === "follow" && leaderSpeed > P.KeepWalkingLeaderSpeed && !comp.spot) {
+      // Further back than the pace-match band, walking beside: never slower than you plus the
+      // along-track lean (the distance pace alone took seven seconds to come level at 300).
+      const span = P.SideBySideAngle - P.FormationAngle;
+      const beside = span > 1e-4 ? clamp((comp.formAngle - P.FormationAngle) / span, 0, 1) : 0;
+      if (beside > 0) {
+        const toGoal = sub(goal, comp.p);
+        const alongErr = toGoal.x * fwd.x + toGoal.y * fwd.y;
+        // More than 1.5 m behind the slot: up to twice your pace, a few quick steps.
+        const leanCap = (alongErr > 150 ? 1.0 : 0.6) * leaderSpeed;
+        target = Math.max(target, Math.min(P.RunSpeed, leaderSpeed + beside * clamp(alongErr, 0, leanCap)));
       }
     }
     // Someone strolling is not someone to sprint after: catching up is a quickened step, unless
     // she has genuinely been left behind (StrollCatchUpFactor, StrollCatchUpMaxGap).
     if (comp.mode === "follow" && P.StrollCatchUpFactor > 0 && leaderSpeed > P.KeepWalkingLeaderSpeed
-        && leaderSpeed < P.SideBySideMaxLeaderSpeed && gap < P.StrollCatchUpMaxGap) {
+        && leaderSpeed < P.StrollMaxLeaderSpeed && gap < P.StrollCatchUpMaxGap) {
       target = Math.min(target, P.WalkSpeed * P.StrollCatchUpFactor);
     }
     // Investigating is a stroll whatever the distance says: she is curious, not late.
@@ -2588,8 +2713,11 @@ function stepCompanion(dt) {
       if (len(comp.smoothSteer) < 1e-6 || P.SteerSmoothTime <= 1e-4) {
         comp.smoothSteer = steer;
       } else {
-        const sm = norm(vInterpTo(comp.smoothSteer, steer, dt, 1 / P.SteerSmoothTime));
-        comp.smoothSteer = len(sm) < 1e-6 ? steer : sm;
+        // Turned through an angle, not blended as vectors: blending a heading with its opposite and
+        // normalising gives the old heading back every frame, so after overshooting her spot she
+        // ran on away from it instead of turning round (seen in the game, steering 180 deg off).
+        const from = yawOf(comp.smoothSteer), d = angleDelta(from, yawOf(steer));
+        comp.smoothSteer = rot(V(1, 0), from + d * clamp(dt / P.SteerSmoothTime, 0, 1));
       }
       steer = comp.smoothSteer;
       input = mul(steer, comp.intent);
@@ -3329,6 +3457,7 @@ function companionConfig() {
     MinStandWidth: val("fNotInPath", "MinStandWidth"),
     SideBySideMaxLeaderSpeed: val("fSideBySide", "SideBySideMaxLeaderSpeed"),
     StrollCatchUpFactor: val("fStrollCatchUp", "StrollCatchUpFactor"),
+    StrollMaxLeaderSpeed: Number(P.StrollMaxLeaderSpeed),
     StayWhereSheIsDistance: val("fStayWhereSheIs", "StayWhereSheIsDistance"),
   };
   const area = Number(P.RoamRadius);
@@ -3339,6 +3468,7 @@ function companionConfig() {
                                   JoinViewHalfAngle: Number(P.StandViewHalfAngle) } : {},
       st === "WalkWithYou" ? {
         bWalkingGaze: on("fWalkingGaze"),
+        RelocateInterval: on("fRelocate") ? `(X=${Number(P.RelocateMin)},Y=${Number(P.RelocateMax)})` : "(X=0,Y=0)",
         PassingGlanceDistance: val("fPassingGlance", "PassingGlanceDistance"),
         SearchAfterLostSight: val("fSearchGlance", "SearchAfterLostSight"),
         CornerLookDistance: val("fCornerLook", "CornerLookDistance"),
@@ -3369,6 +3499,8 @@ function companionConfig() {
     tasks,
     evaluator: {
       FindSearchRadius: area, LeaderSettleRadius: area + 150,
+      FindSearchRadiusMax: on("fSearchWider") ? Math.max(area, Number(P.SearchRadiusMax)) : area,
+      FindSearchGrowAfter: Number(P.SearchGrowAfter),
       LeaderLoiterRadius: Number(P.RoamLoiterRadius), LeaderSettleTime: Number(P.RoamIdleTime),
       LeaveAreaConfirmTime: val("fRoamLeaveEarly", "RoamLeaveConfirmTime"),
       FocusHoldTime: Number(P.FocusHoldTime),

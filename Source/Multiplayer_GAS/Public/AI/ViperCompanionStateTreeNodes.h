@@ -152,6 +152,20 @@ struct FViperCompanionEvaluatorInstanceData
 	float FindSearchRadius = 600.f;
 
 	/**
+	 * With nothing new to look at for FindSearchGrowAfter seconds while the leader stays put, the
+	 * search reaches further, a step at a time, up to this (CurrentSearchRadius). Back to
+	 * FindSearchRadius when the leader leaves. Equal to FindSearchRadius = never grows.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Roaming", meta = (ClampMin = "0"))
+	float FindSearchRadiusMax = 1500.f;
+
+	UPROPERTY(EditAnywhere, Category = "Parameter|Roaming", meta = (ClampMin = "0"))
+	float FindSearchGrowAfter = 6.f;
+
+	UPROPERTY(EditAnywhere, Category = "Parameter|Roaming", meta = (ClampMin = "0"))
+	float FindSearchGrowStep = 450.f;
+
+	/**
 	 * Only count things the leader can see: inside LeaderViewHalfAngle of where their camera points
 	 * and with nothing in between. She investigates what is in front of the player, so the player
 	 * sees her do it, rather than wandering off behind their back. Keep it the same as the
@@ -287,6 +301,13 @@ struct FViperCompanionEvaluatorInstanceData
 	UPROPERTY(EditAnywhere, Category = Output)
 	int32 NumThingsToExamine = 0;
 
+	/**
+	 * How far round the anchor she is looking for things right now. Bind the investigating state's
+	 * Wander MaxLeashFromLeader and WanderRadius to it, so she goes as far as she looked.
+	 */
+	UPROPERTY(EditAnywhere, Category = Output)
+	float CurrentSearchRadius = 0.f;
+
 	UPROPERTY(EditAnywhere, Category = Output)
 	bool bHasThingToExamine = false;
 
@@ -328,6 +349,10 @@ struct FViperCompanionEvaluatorInstanceData
 	/** The find search is a level-wide actor query, so it runs twice a second, not every tick. */
 	UPROPERTY()
 	float FindCheckCountdown = 0.f;
+
+	/** Seconds the leader has stayed put with nothing new to examine, for FindSearchGrowAfter. */
+	UPROPERTY()
+	float NothingToExamineTime = 0.f;
 
 	/** The controller's examined revision at the last count: a change means count again now. */
 	UPROPERTY()
@@ -646,6 +671,17 @@ struct FViperFollowLeaderTaskInstanceData
 	float SettlePlantDelay = 2.5f;
 
 	/**
+	 * Walking off: the leader walking faster than WalkOffSpeed for WalkOffTime seconds gives up her
+	 * spot at once, so she sets off with them rather than once they are out of SettleLoiterRadius.
+	 * Shorter steps (pottering about) still leave her where she is. WalkOffTime 0 turns it off.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Settling", meta = (ClampMin = "0"))
+	float WalkOffSpeed = 150.f;
+
+	UPROPERTY(EditAnywhere, Category = "Parameter|Settling", meta = (ClampMin = "0"))
+	float WalkOffTime = 0.6f;
+
+	/**
 	 * Coming back to this task with the leader standing (after looking at something, a glance at
 	 * them, a pause): if she is already within this distance of them, in sight and out of their
 	 * way, where she is becomes her spot. Walking back to the spot she had before, or round to
@@ -654,6 +690,14 @@ struct FViperFollowLeaderTaskInstanceData
 	 */
 	UPROPERTY(EditAnywhere, Category = "Parameter|Settling", meta = (ClampMin = "0"))
 	float StayWhereSheIsDistance = 450.f;
+
+	/**
+	 * While the leader stays put and she has nothing to go and look at, she moves to another place
+	 * near them every so often (seconds, min/max) - somewhere they can see her, at least a step from
+	 * where she was. Standing on one spot for minutes read as switched off. (0,0) = never.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Settling")
+	FVector2D RelocateInterval = FVector2D(8.f, 15.f);
 
 	/**
 	 * The leader is studying something (bind JoinFocusPoint to the evaluator's LeaderFocusPoint):
@@ -749,14 +793,16 @@ struct FViperFollowLeaderTaskInstanceData
 	 * The formation adapts to the space. Strolling slowly in the open, people walk beside each other;
 	 * in a corridor they fall in behind. The free width across the leader's heading is measured a few
 	 * times a second and the slot blends towards one of the two shapes over FormationBlendTime.
-	 * Below this leader speed (and with open ground) she walks beside them.
+	 * Below this leader speed (and with open ground) she walks beside them. Walking pace, not only
+	 * a stroll: at 220 she was only ever beside someone dawdling, and the player walks at 300, so in
+	 * play she was almost always the diagonal behind. Jogging and running still put her behind.
 	 */
 	UPROPERTY(EditAnywhere, Category = "Parameter|Formation", meta = (ClampMin = "0"))
-	float SideBySideMaxLeaderSpeed = 220.f;
+	float SideBySideMaxLeaderSpeed = 450.f;
 
 	/** Free width across the leader's heading above which the ground counts as open. */
 	UPROPERTY(EditAnywhere, Category = "Parameter|Formation", meta = (ClampMin = "0"))
-	float SideBySideMinWidth = 400.f;
+	float SideBySideMinWidth = 300.f;
 
 	/** Slot angle off the leader's back when beside them (90 is level with their shoulder). */
 	UPROPERTY(EditAnywhere, Category = "Parameter|Formation", meta = (ClampMin = "0", ClampMax = "90"))
@@ -778,12 +824,19 @@ struct FViperFollowLeaderTaskInstanceData
 	float FormationBlendTime = 1.f;
 
 	/**
-	 * While the leader strolls (moving, slower than SideBySideMaxLeaderSpeed), catching up is a
+	 * While the leader strolls (moving, slower than StrollMaxLeaderSpeed), catching up is a
 	 * quickened step, not a sprint: pace capped at this many times her walk speed. Measured in game
 	 * without it: a leader doubling back at 150 left her 5-8 m behind and she ran at 400-680. 0 off.
 	 */
 	UPROPERTY(EditAnywhere, Category = "Parameter|Speed", meta = (ClampMin = "0"))
 	float StrollCatchUpFactor = 1.6f;
+
+	/**
+	 * Below this leader speed they are strolling, for StrollCatchUpFactor. Its own value: it used to
+	 * be SideBySideMaxLeaderSpeed, and walking beside at a normal pace must not cap her catching up.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Parameter|Speed", meta = (ClampMin = "0"))
+	float StrollMaxLeaderSpeed = 220.f;
 
 	/** Further from the leader than this she may still run, stroll or not: that is being left behind. */
 	UPROPERTY(EditAnywhere, Category = "Parameter|Speed", meta = (ClampMin = "0"))
@@ -917,8 +970,16 @@ struct FViperFollowLeaderTaskInstanceData
 	UPROPERTY()
 	float CurrentStopDistance = 0.f;
 
+	/** Seconds she has been going round her goal instead of at it (close, heading well off it). */
+	UPROPERTY()
+	float OrbitTime = 0.f;
+
 	UPROPERTY()
 	float TimeSinceSideSwap = 0.f;
+
+	/** The leader was walking last tick: setting off is the change from standing to walking. */
+	UPROPERTY()
+	bool bLeaderWasWalking = false;
 
 	UPROPERTY()
 	float TimeSinceRepath = 0.f;
@@ -993,6 +1054,24 @@ struct FViperFollowLeaderTaskInstanceData
 
 	UPROPERTY()
 	float GoalPathCountdown = 0.f;
+
+	/**
+	 * How long her spot has been out of the leader's sight (a wall between, after they moved), and
+	 * the throttle on that check. Past a moment she picks a spot they can see her at.
+	 */
+	UPROPERTY()
+	float SpotHiddenTime = 0.f;
+
+	/** When, in seconds on her current spot, she moves to another (rolled from RelocateInterval). */
+	UPROPERTY()
+	float RelocateAfter = 0.f;
+
+	UPROPERTY()
+	float SpotSightCountdown = 0.f;
+
+	/** After a failed attempt to choose a spot, seconds until the next one (not every frame). */
+	UPROPERTY()
+	float PlantRetryCountdown = 0.f;
 
 	/**
 	 * Whether she is standing on a chosen spot this frame. The spot itself, and the clock that
@@ -1353,6 +1432,10 @@ struct FViperWanderTaskInstanceData
 	/** Above zero while stepping out of the leader's way; held a moment so she does not step straight back. */
 	UPROPERTY()
 	float StepAsideCountdown = 0.f;
+
+	/** Seconds, while standing at a find, that she has not been able to see a leader who is standing still. */
+	UPROPERTY()
+	float OutOfSightTime = 0.f;
 
 	UPROPERTY()
 	FVector StepAsideGoal = FVector::ZeroVector;

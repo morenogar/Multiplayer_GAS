@@ -1,0 +1,884 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Viper Buddy Lab</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Buddy Lab: the second companion, step by step. Map on the left, the steps on the right, each
+   with its switch and the variables that drive it, and one Push that sends them all to ST_Buddy. */
+:root {
+  --bg: #f6f4f0; --surface: #ffffff; --surface-2: #efece6; --ink: #17140f; --muted: #6d665b;
+  --line: #ded9d0; --grid: #e9e5dd; --wall: #4a443b; --leader: #c2410c; --buddy: #4338ca;
+  --idle: #94a3b8; --walk: #0d9488; --run: #db2777; --aside: #d97706; --beside: #2563eb; --good: #15803d; --warn: #a16207; --bad: #b2201c;
+  --font-ui: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-data: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #131210; --surface: #1c1b18; --surface-2: #24221f; --ink: #f1eee7; --muted: #9b948a;
+    --line: #322f2a; --grid: #23211d; --wall: #a8a196; --leader: #fb923c; --buddy: #a5b4fc;
+    --idle: #64748b; --walk: #2dd4bf; --run: #f472b6; --aside: #fbbf24; --beside: #60a5fa; --good: #4ade80; --warn: #facc15; --bad: #f87171;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #131210; --surface: #1c1b18; --surface-2: #24221f; --ink: #f1eee7; --muted: #9b948a;
+  --line: #322f2a; --grid: #23211d; --wall: #a8a196; --leader: #fb923c; --buddy: #a5b4fc;
+  --idle: #64748b; --walk: #2dd4bf; --run: #f472b6; --aside: #fbbf24; --beside: #60a5fa; --good: #4ade80; --warn: #facc15; --bad: #f87171;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--font-ui); }
+header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; padding: 16px 20px 8px; }
+header h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+header p { margin: 0; color: var(--muted); }
+header .spacer { flex: 1; }
+button, select, input[type=text] { font: inherit; color: inherit; }
+button {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer;
+}
+button:hover { border-color: var(--muted); }
+button.primary { background: var(--buddy); border-color: var(--buddy); color: #fff; font-weight: 600; }
+:root[data-theme="dark"] button.primary { color: #131210; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) button.primary { color: #131210; } }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; padding: 8px 20px 24px; }
+@media (max-width: 1000px) { main { grid-template-columns: 1fr; padding: 8px 16px 24px; } header { padding: 16px 16px 8px; } }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.mapwrap { padding: 10px; }
+canvas { display: block; width: 100%; height: auto; border-radius: 6px; touch-action: none; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 2px 2px; }
+.bar label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.readouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 10px 0; }
+.readout { background: var(--surface-2); border-radius: 6px; padding: 6px 10px; }
+.readout b { display: block; font: 500 16px var(--font-data); }
+.readout span { color: var(--muted); font-size: 12px; }
+.hint { color: var(--muted); font-size: 12px; margin: 8px 2px 0; }
+.log { font: 12px/1.5 var(--font-data); color: var(--muted); max-height: 120px; overflow: auto; margin-top: 8px; padding: 0 2px; white-space: pre; }
+.side { display: flex; flex-direction: column; gap: 12px; }
+.step { padding: 12px 14px; }
+.step.off { opacity: 0.55; }
+.step-head { display: flex; align-items: center; gap: 10px; }
+.step-num { font: 600 13px var(--font-data); background: var(--surface-2); border-radius: 5px; padding: 2px 7px; }
+.step-head h2 { margin: 0; font-size: 16px; font-weight: 600; flex: 1; }
+.step p.desc { color: var(--muted); margin: 6px 0 10px; }
+.switch { position: relative; width: 38px; height: 22px; flex: none; }
+.switch input { opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; position: absolute; z-index: 1; }
+.switch span { position: absolute; inset: 0; background: var(--line); border-radius: 11px; transition: background .15s; }
+.switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); transition: transform .15s; }
+.switch input:checked + span { background: var(--buddy); }
+.switch input:checked + span::after { transform: translateX(16px); }
+.switch input:focus-visible + span { outline: 2px solid var(--buddy); outline-offset: 2px; }
+.var { padding: 8px 0; border-top: 1px solid var(--line); }
+.var-top { display: flex; align-items: baseline; gap: 8px; }
+.var-top label { flex: 1; font-weight: 500; }
+.var-top input[type=number] { width: 84px; font: 13px var(--font-data); background: var(--surface-2); color: var(--ink); border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px; text-align: right; }
+.var-top .unit { color: var(--muted); font: 12px var(--font-data); width: 36px; }
+.var input[type=range] { width: 100%; accent-color: var(--buddy); }
+.var .help { color: var(--muted); font-size: 12px; }
+.var .targets { color: var(--muted); font: 11px var(--font-data); margin-top: 2px; word-break: break-word; }
+.warn { color: var(--warn); font-size: 12px; margin-top: 6px; }
+.tree { font: 12px/1.6 var(--font-data); white-space: pre; color: var(--muted); background: var(--surface-2); border-radius: 6px; padding: 8px 10px; margin: 0 0 4px; overflow-x: auto; }
+.push { padding: 12px 14px; }
+.push h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+.push .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.push input[type=text] { flex: 1; min-width: 160px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px; padding: 5px 8px; font: 12px var(--font-data); }
+.push pre { font: 12px/1.5 var(--font-data); white-space: pre-wrap; background: var(--surface-2); border-radius: 6px; padding: 8px 10px; margin: 8px 0 0; max-height: 220px; overflow: auto; }
+.ok { color: var(--good); } .err { color: var(--bad); }
+.legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 6px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Buddy Lab</h1>
+  <p>El segundo compañero, paso a paso. Cada apartado se enciende o apaga y manda sus valores a <code>ST_Buddy</code>.</p>
+  <div class="spacer"></div>
+  <button id="theme" type="button" aria-label="Cambiar tema">Tema</button>
+</header>
+
+<main>
+  <section class="card mapwrap" aria-label="Simulación">
+    <canvas id="map" width="1400" height="1000" aria-label="Vista cenital del mapa del nivel de Unreal con Buddy y el jugador"></canvas>
+    <div class="bar">
+      <button id="play" type="button">Pausa</button>
+      <button id="reset" type="button">Reiniciar</button>
+      <label><input id="auto" type="checkbox" checked> Paseo automático (para y arranca)</label>
+      <label>Tu velocidad <select id="leaderSpeed"><option value="150">150 (despacio)</option><option value="300" selected>300 (andar)</option><option value="600">600 (correr)</option></select></label>
+    </div>
+    <div class="readouts">
+      <div class="readout"><span>Estado</span><b id="rState">–</b></div>
+      <div class="readout"><span>Distancia a ti</span><b id="rDist">–</b></div>
+      <div class="readout"><span>Velocidad Buddy</span><b id="rSpeed">–</b></div>
+      <div class="readout"><span>Tu velocidad</span><b id="rLeader">–</b></div>
+    </div>
+    <canvas id="timeline" width="1400" height="150" aria-label="Estado y distancia en los últimos 30 segundos"></canvas>
+    <div class="legend"><span><i style="background:var(--idle)"></i>Idle</span><span><i style="background:var(--walk)"></i>Follow/Walk</span><span><i style="background:var(--run)"></i>Follow/Run</span><span><i style="background:var(--aside)"></i>StepAside</span><span><i style="background:var(--beside)"></i>Beside</span><span>línea: distancia a ti (30 s)</span></div>
+    <p class="hint">Mueve al jugador con WASD o flechas (Mayús para correr) o haz clic en el mapa para mandarlo a un punto; las dos cosas apagan el paseo automático. Los anillos alrededor del jugador son las distancias del apartado 1.</p>
+    <div class="log" id="log" aria-live="polite"></div>
+  </section>
+
+  <aside class="side">
+    <div id="steps" class="side"></div>
+    <section class="card push" aria-label="Push to Unreal">
+      <h2>Push to Unreal</h2>
+      <p class="hint" style="margin:0 0 8px">Manda todos los apartados (encendido/apagado y variables) a <code>/Game/AI/Buddy/ST_Buddy</code>, lo compila y lo guarda. Necesita el editor abierto con <code>WebControl.StartServer</code>.</p>
+      <div class="row">
+        <input type="text" id="host" value="http://127.0.0.1:30010" aria-label="Dirección de Remote Control">
+        <button class="primary" id="push" type="button">Push to Unreal</button>
+        <button id="copy" type="button">Copiar JSON</button>
+      </div>
+      <pre id="pushOut">Sin enviar todavía.</pre>
+    </section>
+  </aside>
+</main>
+
+<script>
+"use strict";
+
+/* =============================================================================================
+   The map: the companion test level as it is in Unreal (Saved/ViperMapPush.json, the last map
+   pushed to the level), in Unreal centimetres. Walls are [x, y, width, height] boxes.
+   ============================================================================================= */
+const MAP = {"walls":[[-80,-50,60,2000],[320,350,60,400],[320,1150,60,400],[720,750,60,400],[1120,350,60,400],[1120,1150,60,800],[1920,1150,60,400],[2320,-50,60,400],[2320,750,60,400],[2720,-50,60,400],[2720,750,60,1200],[-50,-80,2000,60],[2350,-80,400,60],[1950,720,400,60],[350,1120,800,60],[1950,1120,400,60],[350,1520,400,60],[-50,1920,2400,60],[1450,1550,325,300]],"finds":[[1950,350],[750,350],[2350,1550],[225,900],[125,1200],[225,150],[600,100],[1800,100],[2500,1700]],"route":[[1350,950],[2550,150],[150,550],[950,150],[550,950]]};
+const WORLD = { x0: -200, y0: -200, x1: 2900, y1: 2100 };
+const BODY = 34;            // capsule radius of both characters (ACharacter default)
+
+/* =============================================================================================
+   The steps. Each one is a part of ST_Buddy: a state it switches on and off, and variables that
+   each write one or more node properties of the tree ([state, node kind, index, property]).
+   "fixed" are values of the same nodes that are part of how the step is built, not tuning; they
+   are pushed too, so the tree always matches. To add step 2, append an entry here and its
+   behaviour to simulateBuddy.
+   ============================================================================================= */
+const TREE = "/Game/AI/Buddy/ST_Buddy";
+const STEPS = [
+  {
+    id: "follow", n: 1, title: "Follow", state: "Root/Follow",
+    desc: "Te sigue. Cuando estás más lejos que «empieza a seguir», va hacia ti con Move To y se para a «distancia de parada». Corre si te alejas mucho y vuelve a andar al acercarse. Si está cerca, espera en Idle.",
+    tree: [
+      "Root (hijos en orden)",
+      "├ Follow   si: tiene a quién seguir y distancia > empieza",
+      "│ │ Move To (a ti) · al acabar → Root",
+      "│ ├ Run    si: distancia > corre · Set Speed(correr)",
+      "│ │        → Walk si distancia < deja de correr",
+      "│ └ Walk   Set Speed(andar) · → Run si distancia > corre",
+      "└ Idle     Delay (siempre) · → Follow si distancia > empieza",
+    ],
+    vars: [
+      { k: "FollowStart", label: "Empieza a seguir a más de", unit: "cm", min: 100, max: 1500, step: 10, v: 350,
+        help: "Si estás más cerca, se queda quieta. Tiene que ser mayor que la distancia de parada o arranca y para sin parar.",
+        targets: [["Root/Follow", "Condition", 1, "Right"], ["Root/Idle", "Transition[0]", 0, "Right"]] },
+      { k: "StopDistance", label: "Distancia de parada", unit: "cm", min: 50, max: 1000, step: 10, v: 180,
+        help: "Move To termina al llegar a esta distancia de ti (de centro a centro).",
+        targets: [["Root/Follow", "Task", 0, "AcceptableRadius"]] },
+      { k: "WalkSpeed", label: "Velocidad andando", unit: "cm/s", min: 50, max: 800, step: 10, v: 300,
+        help: "Velocidad máxima en Follow/Walk.",
+        targets: [["Root/Follow/Walk", "Task", 0, "Speed"]] },
+      { k: "RunSpeed", label: "Velocidad corriendo", unit: "cm/s", min: 100, max: 1200, step: 10, v: 550,
+        help: "Velocidad máxima en Follow/Run.",
+        targets: [["Root/Follow/Run", "Task", 0, "Speed"]] },
+      { k: "RunDistance", label: "Corre a más de", unit: "cm", min: 200, max: 3000, step: 10, v: 700,
+        help: "Entra en Run (o pasa de Walk a Run) cuando estás más lejos.",
+        targets: [["Root/Follow/Run", "Condition", 0, "Right"], ["Root/Follow/Walk", "Transition[0]", 0, "Right"]] },
+      { k: "RunStopDistance", label: "Deja de correr a menos de", unit: "cm", min: 100, max: 3000, step: 10, v: 400,
+        help: "Pasa de Run a Walk. Menor que «corre a más de», para que no cambie a cada paso.",
+        targets: [["Root/Follow/Run", "Transition[0]", 0, "Right"]] },
+    ],
+    fixed: [
+      ["Root/Follow", "Condition", 0, "bRight", "True"],
+      ["Root/Follow", "Condition", 1, "Operator", "Greater"],
+      ["Root/Follow", "Task", 0, "bTrackMovingGoal", "True"],
+      ["Root/Follow", "Task", 0, "bReachTestIncludesAgentRadius", "False"],
+      ["Root/Follow", "Task", 0, "bReachTestIncludesGoalRadius", "False"],
+      ["Root/Follow/Run", "Condition", 0, "Operator", "Greater"],
+      ["Root/Follow/Run", "Transition[0]", 0, "Operator", "Less"],
+      ["Root/Follow/Walk", "Transition[0]", 0, "Operator", "Greater"],
+      ["Root/Idle", "Task", 0, "bRunForever", "True"],
+      ["Root/Idle", "Transition[0]", 0, "Operator", "Greater"],
+    ],
+    check: (P) => [
+      P.StopDistance >= P.FollowStart && "La distancia de parada debe ser menor que «empieza a seguir»: si no, arranca y para en bucle.",
+      P.RunStopDistance >= P.RunDistance && "«Deja de correr» debe ser menor que «corre a más de».",
+      P.RunSpeed <= P.WalkSpeed && "Corriendo debería ir más rápido que andando.",
+    ].filter(Boolean),
+  },
+  {
+    id: "aside", n: 2, title: "No te corta el paso", state: "Root/StepAside",
+    desc: "Mientras andas, mira un pasillo delante de ti. Si Buddy está dentro, deja lo que hacía y se aparta a un lado de tu trayectoria (por el lado en el que ya está; por el otro si allí hay pared). Al llegar, vuelve a decidir.",
+    tree: [
+      "Root (hijos en orden)",
+      "├ StepAside  si: Buddy en tu camino",
+      "│            Set Speed(apartarse) · Step Aside · al acabar → Root",
+      "├ Beside     … · → StepAside si Buddy en tu camino",
+      "├ Follow     … · → StepAside si Buddy en tu camino",
+      "└ Idle       … · → StepAside si Buddy en tu camino",
+    ],
+    // Its way in from the other states: switched off with the step.
+    transitions: [["Root/Follow", 1], ["Root/Idle", 1], ["Root/Beside", 2]],
+    vars: [
+      { k: "LookAheadTime", label: "Mira delante de ti", unit: "s", min: 0.2, max: 4, step: 0.1, v: 1.2,
+        help: "Largo del pasillo: lo que andarías en este tiempo a tu velocidad actual.",
+        targets: [["Root/StepAside", "Condition", 0, "LookAheadTime"], ["Root/Follow", "Transition[1]", 0, "LookAheadTime"], ["Root/Idle", "Transition[1]", 0, "LookAheadTime"], ["Root/Beside", "Transition[2]", 0, "LookAheadTime"]] },
+      { k: "MinLookAhead", label: "Como mínimo", unit: "cm", min: 0, max: 800, step: 10, v: 150,
+        help: "Largo mínimo del pasillo, para cuando vas despacio.",
+        targets: [["Root/StepAside", "Condition", 0, "MinLookAhead"], ["Root/Follow", "Transition[1]", 0, "MinLookAhead"], ["Root/Idle", "Transition[1]", 0, "MinLookAhead"], ["Root/Beside", "Transition[2]", 0, "MinLookAhead"]] },
+      { k: "PathHalfWidth", label: "Medio ancho del pasillo", unit: "cm", min: 20, max: 300, step: 5, v: 90,
+        help: "De tu línea de avance a cada lado. Un cuerpo (34) más un margen.",
+        targets: [["Root/StepAside", "Condition", 0, "PathHalfWidth"], ["Root/Follow", "Transition[1]", 0, "PathHalfWidth"], ["Root/Idle", "Transition[1]", 0, "PathHalfWidth"], ["Root/Beside", "Transition[2]", 0, "PathHalfWidth"]] },
+      { k: "MinLeaderSpeed", label: "Solo si vas a más de", unit: "cm/s", min: 0, max: 400, step: 10, v: 50,
+        help: "Parado no tienes camino que cortar.",
+        targets: [["Root/StepAside", "Condition", 0, "MinLeaderSpeed"], ["Root/Follow", "Transition[1]", 0, "MinLeaderSpeed"], ["Root/Idle", "Transition[1]", 0, "MinLeaderSpeed"], ["Root/Beside", "Transition[2]", 0, "MinLeaderSpeed"]] },
+      { k: "Clearance", label: "Se aparta hasta", unit: "cm", min: 50, max: 400, step: 5, v: 160,
+        help: "Distancia de tu línea de avance a la que se pone. Mayor que el medio ancho, o se queda dentro.",
+        targets: [["Root/StepAside", "Task", 1, "Clearance"]] },
+      { k: "StepAsideSpeed", label: "Velocidad al apartarse", unit: "cm/s", min: 50, max: 800, step: 10, v: 350,
+        help: "Un paso rápido, sin llegar a correr.",
+        targets: [["Root/StepAside", "Task", 0, "Speed"]] },
+    ],
+    fixed: [
+      ["Root/StepAside", "Task", 1, "AcceptanceRadius", "30"],
+      ["Root/StepAside", "Task", 1, "MaxTime", "3"],
+    ],
+    check: (P) => [
+      P.Clearance <= P.PathHalfWidth && "«Se aparta hasta» debe ser mayor que el medio ancho del pasillo: si no, al apartarse sigue dentro.",
+    ].filter(Boolean),
+  },
+  {
+    id: "beside", n: 3, title: "Anda a tu lado", state: "Root/Beside",
+    desc: "Cuando echas a andar y está cerca, va a tu lado (o un poco por delante) en vez de detrás, al mismo ritmo que tú: sin parar y arrancar. Se queda en el lado en el que estaba; si ese lado choca con una pared cambia al otro, y si no cabe por ninguno (un pasillo estrecho) va detrás. Al pararte, se para a tu lado.",
+    tree: [
+      "Root (hijos en orden)",
+      "├ StepAside  …",
+      "├ Beside     si: andas a más de mín. y distancia < entra",
+      "│            Walk Beside · → Root si andas a menos de para",
+      "│            → Root si distancia > sale · → StepAside si en tu camino",
+      "├ Follow     … · → Beside si andas a más de mín.",
+      "└ Idle       … · → Beside si andas a más de mín.",
+    ],
+    transitions: [["Root/Follow", 2], ["Root/Idle", 2]],
+    vars: [
+      { k: "BesideMinSpeed", label: "Cuando andas a más de", unit: "cm/s", min: 20, max: 500, step: 10, v: 100,
+        help: "Echar a andar: a partir de esta velocidad tuya se pone a tu lado.",
+        targets: [["Root/Beside", "Condition", 0, "Right"], ["Root/Follow", "Transition[2]", 0, "Right"], ["Root/Idle", "Transition[2]", 0, "Right"]] },
+      { k: "BesideStopSpeed", label: "Deja de ir a tu lado si vas a menos de", unit: "cm/s", min: 0, max: 400, step: 5, v: 30,
+        help: "Te has parado: vuelve a decidir (normalmente Idle, ya a tu lado). Menor que la anterior.",
+        targets: [["Root/Beside", "Transition[0]", 0, "Right"]] },
+      { k: "BesideEnterDistance", label: "Solo si está a menos de", unit: "cm", min: 100, max: 1500, step: 10, v: 450,
+        help: "Más lejos, primero te alcanza con Follow.",
+        targets: [["Root/Beside", "Condition", 1, "Right"]] },
+      { k: "BesideLeaveDistance", label: "Lo deja si se queda a más de", unit: "cm", min: 200, max: 2000, step: 10, v: 700,
+        help: "Se ha quedado atrás (una esquina, una puerta): Follow la acerca. Mayor que la anterior.",
+        targets: [["Root/Beside", "Transition[1]", 0, "Right"]] },
+      { k: "SideDistance", label: "A tu lado a", unit: "cm", min: 60, max: 400, step: 5, v: 150,
+        help: "De tu centro al suyo, de lado. Mayor que el medio ancho del apartado 2 o creerá que te corta el paso.",
+        targets: [["Root/Beside", "Task", 0, "SideDistance"]] },
+      { k: "LeadDistance", label: "Por delante de tu hombro", unit: "cm", min: -150, max: 200, step: 5, v: 30,
+        help: "Positivo: un poco por delante, como quien te enseña el camino. Negativo: un poco por detrás.",
+        targets: [["Root/Beside", "Task", 0, "LeadDistance"]] },
+      { k: "BehindDistance", label: "En pasillos estrechos, detrás a", unit: "cm", min: 100, max: 500, step: 10, v: 200,
+        help: "Cuando no cabe a ninguno de tus lados.",
+        targets: [["Root/Beside", "Task", 0, "BehindDistance"]] },
+      { k: "CatchUpGain", label: "Recupera el hueco", unit: "1/s", min: 0, max: 5, step: 0.1, v: 1.5,
+        help: "cm/s más rápido por cada cm que le falta hasta su sitio. Más alto: llega antes pero se nota más.",
+        targets: [["Root/Beside", "Task", 0, "CatchUpGain"]] },
+      { k: "MaxSpeedBonus", label: "Como mucho más rápida que tú", unit: "cm/s", min: 0, max: 600, step: 10, v: 250,
+        help: "Tope de la corrección.",
+        targets: [["Root/Beside", "Task", 0, "MaxSpeedBonus"]] },
+      { k: "DirectionSmoothTime", label: "Suaviza tu dirección", unit: "s", min: 0, max: 1.5, step: 0.05, v: 0.3,
+        help: "Tu dirección se suaviza durante este tiempo, para que el hueco a tu lado no salte con cada pequeño giro. Más alto: más suave, pero tarda más en seguirte en las curvas.",
+        targets: [["Root/Beside", "Task", 0, "DirectionSmoothTime"]] },
+      { k: "PersonalSpace", label: "Nunca más cerca de ti que", unit: "cm", min: 0, max: 300, step: 5, v: 110,
+        help: "Dentro de esta distancia se aparta de ti mientras va a su sitio: te rodea en vez de chocar contigo. Menor que «a tu lado a».",
+        targets: [["Root/Beside", "Task", 0, "PersonalSpace"]] },
+    ],
+    fixed: [
+      ["Root/Beside", "Condition", 0, "Operator", "Greater"],
+      ["Root/Beside", "Condition", 1, "Operator", "Less"],
+      ["Root/Beside", "Transition[0]", 0, "Operator", "Less"],
+      ["Root/Beside", "Transition[1]", 0, "Operator", "Greater"],
+      ["Root/Follow", "Transition[2]", 0, "Operator", "Greater"],
+      ["Root/Idle", "Transition[2]", 0, "Operator", "Greater"],
+      ["Root/Beside", "Task", 0, "MinSpeed", "80"],
+      ["Root/Beside", "Task", 0, "SideSwitchDelay", "0.3"],
+    ],
+    check: (P) => [
+      P.BesideStopSpeed >= P.BesideMinSpeed && "«Deja de ir a tu lado» debe ser menor que «cuando andas a más de».",
+      P.BesideEnterDistance >= P.BesideLeaveDistance && "«Lo deja si se queda a más de» debe ser mayor que «solo si está a menos de».",
+      ON.aside && P.SideDistance <= P.PathHalfWidth && "«A tu lado a» es menor que el medio ancho del apartado 2: creerá que te corta el paso y se apartará sin parar.",
+    ].filter(Boolean),
+  },
+];
+
+/* ---------------------------------------------------------------- settings (saved locally) */
+const STORE = "viper-buddy-lab";
+const P = {};          // variable values by key
+const ON = {};         // step switches by id
+for (const s of STEPS) { ON[s.id] = true; for (const v of s.vars) P[v.k] = v.v; }
+try {
+  const saved = JSON.parse(localStorage.getItem(STORE) || "null");
+  if (saved) {
+    for (const k of Object.keys(P)) if (Number.isFinite(saved.P && saved.P[k])) P[k] = saved.P[k];
+    for (const k of Object.keys(ON)) if (typeof (saved.ON && saved.ON[k]) === "boolean") ON[k] = saved.ON[k];
+  }
+} catch (e) { /* no storage: defaults */ }
+function save() { try { localStorage.setItem(STORE, JSON.stringify({ P, ON })); } catch (e) { /* fine */ } }
+
+/* ------------------------------------------------------------------------------ vectors */
+const V = (x, y) => ({ x, y });
+const add = (a, b) => V(a.x + b.x, a.y + b.y);
+const sub = (a, b) => V(a.x - b.x, a.y - b.y);
+const mul = (a, s) => V(a.x * s, a.y * s);
+const len = a => Math.hypot(a.x, a.y);
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const norm = a => { const l = len(a); return l > 1e-9 ? V(a.x / l, a.y / l) : V(0, 0); };
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+const WALLS = MAP.walls.map(w => ({ x: w[0], y: w[1], w: w[2], h: w[3] }));
+
+/** Pushes a circle out of the walls (what the capsule does against blocking geometry). */
+function collide(p, r) {
+  for (const b of WALLS) {
+    const cx = clamp(p.x, b.x, b.x + b.w), cy = clamp(p.y, b.y, b.y + b.h);
+    const d = Math.hypot(p.x - cx, p.y - cy);
+    if (d < r) {
+      if (d > 1e-6) { p.x = cx + (p.x - cx) / d * r; p.y = cy + (p.y - cy) / d * r; }
+      else { // centre inside the box: out through the nearest side
+        const l = p.x - b.x, rr = b.x + b.w - p.x, t = p.y - b.y, bt = b.y + b.h - p.y, m = Math.min(l, rr, t, bt);
+        if (m === l) p.x = b.x - r; else if (m === rr) p.x = b.x + b.w + r; else if (m === t) p.y = b.y - r; else p.y = b.y + b.h + r;
+      }
+    }
+  }
+}
+
+/* ------------------------------------------------------- navigation (the navmesh, roughly) */
+const CELL = 25;
+const COLS = Math.ceil((WORLD.x1 - WORLD.x0) / CELL), ROWS = Math.ceil((WORLD.y1 - WORLD.y0) / CELL);
+const blocked = new Uint8Array(COLS * ROWS);
+(function buildGrid() {
+  const r = BODY + 6;                 // agent radius plus a little, as the navmesh is eroded
+  for (let cy = 0; cy < ROWS; cy++) for (let cx = 0; cx < COLS; cx++) {
+    const x = WORLD.x0 + (cx + 0.5) * CELL, y = WORLD.y0 + (cy + 0.5) * CELL;
+    for (const b of WALLS) {
+      const nx = clamp(x, b.x, b.x + b.w), ny = clamp(y, b.y, b.y + b.h);
+      if (Math.hypot(x - nx, y - ny) < r) { blocked[cy * COLS + cx] = 1; break; }
+    }
+  }
+})();
+const cellOf = p => [clamp(Math.floor((p.x - WORLD.x0) / CELL), 0, COLS - 1), clamp(Math.floor((p.y - WORLD.y0) / CELL), 0, ROWS - 1)];
+const centre = (cx, cy) => V(WORLD.x0 + (cx + 0.5) * CELL, WORLD.y0 + (cy + 0.5) * CELL);
+
+function nearestFree(cx, cy) {
+  if (!blocked[cy * COLS + cx]) return [cx, cy];
+  for (let r = 1; r < 12; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+    const x = cx + dx, y = cy + dy;
+    if (x >= 0 && y >= 0 && x < COLS && y < ROWS && !blocked[y * COLS + x]) return [x, y];
+  }
+  return null;
+}
+
+/** Clear for a body along a straight line: no blocked cell under it. */
+function lineClear(a, b) {
+  const n = Math.ceil(dist(a, b) / (CELL * 0.5));
+  for (let i = 1; i <= n; i++) {
+    const [cx, cy] = cellOf(add(a, mul(sub(b, a), i / n)));
+    if (blocked[cy * COLS + cx]) return false;
+  }
+  return true;
+}
+
+/** A* on the grid, then the corners pulled tight. Returns the waypoints after `from`, or null. */
+function findPath(from, to) {
+  if (lineClear(from, to)) return [V(to.x, to.y)];
+  const s = nearestFree(...cellOf(from)), g = nearestFree(...cellOf(to));
+  if (!s || !g) return null;
+  const S = s[1] * COLS + s[0], G = g[1] * COLS + g[0];
+  const cost = new Float32Array(COLS * ROWS).fill(Infinity), came = new Int32Array(COLS * ROWS).fill(-1);
+  const closed = new Uint8Array(COLS * ROWS);
+  const open = [[0, S]]; cost[S] = 0;
+  const h = i => Math.hypot(i % COLS - g[0], Math.floor(i / COLS) - g[1]);
+  while (open.length) {
+    let bi = 0; for (let i = 1; i < open.length; i++) if (open[i][0] < open[bi][0]) bi = i;
+    const cur = open[bi][1]; open[bi] = open[open.length - 1]; open.pop();
+    if (closed[cur]) continue; closed[cur] = 1;
+    if (cur === G) break;
+    const cx = cur % COLS, cy = Math.floor(cur / COLS);
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const nx = cx + dx, ny = cy + dy;
+      if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) continue;
+      const ni = ny * COLS + nx;
+      if (blocked[ni] || (dx && dy && (blocked[cy * COLS + nx] || blocked[ny * COLS + cx]))) continue;
+      const c = cost[cur] + (dx && dy ? 1.4142 : 1);
+      if (c < cost[ni]) { cost[ni] = c; came[ni] = cur; open.push([c + h(ni), ni]); }
+    }
+  }
+  if (cost[G] === Infinity) return null;
+  const cells = [];
+  for (let at = G; at !== -1; at = came[at]) { cells.push(centre(at % COLS, Math.floor(at / COLS))); if (at === S) break; }
+  cells.reverse(); cells.push(V(to.x, to.y));
+  // Pull the corners tight: from where we are, the furthest cell still in a straight line.
+  const out = []; let at = from, i = 0;
+  while (i < cells.length) {
+    let far = cells.length - 1;
+    while (far > i && !lineClear(at, cells[far])) far--;
+    out.push(cells[far]); at = cells[far]; i = far + 1;
+  }
+  return out;
+}
+
+/* =============================================================================================
+   The simulation. The leader is you; Buddy runs ST_Buddy the way the tree is built in Unreal.
+   ============================================================================================= */
+const leader = { p: V(0, 0), v: V(0, 0), yaw: 0, goal: null, path: null, pathFor: null, wait: 0, wp: 0 };
+const buddy = { p: V(0, 0), v: V(0, 0), yaw: 0, maxSpeed: 300, path: null, repath: 0, spot: null, asideTime: 0, side: 1, slot: null };
+const st = { state: "Idle", sub: "" };     // the active branch of ST_Buddy
+let simTime = 0, running = true;
+const history = [];                        // { t, state, dist } for the timeline
+const keys = {};
+const autoBox = document.getElementById("auto");
+
+const logLines = [];
+function log(text) {
+  logLines.unshift(`${simTime.toFixed(1).padStart(6)} s  ${text}`);
+  if (logLines.length > 40) logLines.pop();
+  document.getElementById("log").textContent = logLines.join("\n");
+}
+
+function reset() {
+  const r0 = MAP.route[0];
+  Object.assign(leader, { p: V(r0[0], r0[1]), v: V(0, 0), path: null, pathFor: null, goal: null, wait: 1.5, wp: 1 });
+  Object.assign(buddy, { p: V(r0[0] - 150, r0[1] + 80), v: V(0, 0), path: null, repath: 0, spot: null, asideTime: 0, side: 1, slot: null, maxSpeed: P.WalkSpeed });
+  st.state = ""; st.sub = "";
+  simTime = 0; history.length = 0; logLines.length = 0;
+  selectFromRoot("inicio");
+}
+
+/* ------------------------------------------------------------------------------- the leader */
+function stepLeader(dt) {
+  const speed = +document.getElementById("leaderSpeed").value * (keys.shift ? 2 : 1);
+  let dir = V((keys.d || keys.arrowright ? 1 : 0) - (keys.a || keys.arrowleft ? 1 : 0),
+              (keys.s || keys.arrowdown ? 1 : 0) - (keys.w || keys.arrowup ? 1 : 0));
+  if (len(dir) > 0) {
+    autoBox.checked = false; leader.goal = null; leader.path = null; dir = norm(dir);
+  } else {
+    // Automatic walk along the level's route, with pauses (stop and go); else to a clicked point.
+    leader.wait = Math.max(0, leader.wait - dt);
+    let target = null;
+    if (autoBox.checked) {
+      if (leader.wait <= 0) { const r = MAP.route[leader.wp % MAP.route.length]; target = V(r[0], r[1]); }
+    } else target = leader.goal;
+    if (target) {
+      if (!leader.path || !leader.pathFor || dist(leader.pathFor, target) > 1) { leader.path = findPath(leader.p, target); leader.pathFor = target; }
+      while (leader.path && leader.path.length && dist(leader.p, leader.path[0]) < 20) leader.path.shift();
+      if (leader.path && leader.path.length) dir = norm(sub(leader.path[0], leader.p));
+      else {
+        leader.path = null; leader.pathFor = null; leader.goal = null;
+        if (autoBox.checked) { leader.wp++; leader.wait = 1 + Math.random() * 3; }
+      }
+    }
+  }
+  const want = mul(dir, speed);
+  // A player: quick to speed, quick to stop (CharacterMovement with input, 2048 cm/s²).
+  const dv = sub(want, leader.v), maxDv = 2048 * dt;
+  leader.v = len(dv) > maxDv ? add(leader.v, mul(norm(dv), maxDv)) : want;
+  leader.p = add(leader.p, mul(leader.v, dt));
+  collide(leader.p, BODY);
+  if (len(leader.v) > 5) leader.yaw = Math.atan2(leader.v.y, leader.v.x);
+}
+
+/* ------------------------------------------------------------------------- Buddy: ST_Buddy */
+/** AViperBuddyAIController's facts. */
+function facts() {
+  return { hasLeader: true, distance: dist(buddy.p, leader.p), leaderSpeed: len(leader.v) };
+}
+
+/** Buddy In Leader's Path (step 2's condition): inside the corridor ahead of you while you walk. */
+function inLeaderPath() {
+  const speed = len(leader.v);
+  if (speed <= P.MinLeaderSpeed) return false;
+  const dir = norm(leader.v), rel = sub(buddy.p, leader.p);
+  const along = rel.x * dir.x + rel.y * dir.y, lateral = Math.abs(dir.x * rel.y - dir.y * rel.x);
+  return along > 0 && along < Math.max(P.MinLookAhead, speed * P.LookAheadTime) && lateral < P.PathHalfWidth;
+}
+
+/** Buddy Step Aside's spot: across your line of walking, on Buddy's side, the other if that is a wall. */
+function asideSpot() {
+  const dir = len(leader.v) > 1e-6 ? norm(leader.v) : V(Math.cos(leader.yaw), Math.sin(leader.yaw));
+  const n = V(-dir.y, dir.x), rel = sub(buddy.p, leader.p);
+  const along = Math.max(0, rel.x * dir.x + rel.y * dir.y), side = rel.x * n.x + rel.y * n.y >= 0 ? 1 : -1;
+  const base = add(leader.p, mul(dir, along));
+  for (const s of [side, -side]) {
+    const q = add(base, mul(n, s * P.Clearance)), [cx, cy] = cellOf(q);
+    const inside = q.x > WORLD.x0 && q.y > WORLD.y0 && q.x < WORLD.x1 && q.y < WORLD.y1;
+    if (inside && !blocked[cy * COLS + cx]) return q;          // on the navmesh
+  }
+  return null;
+}
+
+function setState(state, subState, why) {
+  const before = st.state + (st.sub ? "/" + st.sub : "");
+  if (state === "Follow" && st.state !== "Follow") { buddy.path = null; buddy.repath = 0; }   // Move To starts
+  if (state === "StepAside" && st.state !== "StepAside") {                                  // Step Aside starts
+    buddy.spot = asideSpot(); buddy.asideTime = 0; buddy.path = buddy.spot ? findPath(buddy.p, buddy.spot) : null;
+  }
+  st.state = state; st.sub = subState;
+  if (subState === "Run") buddy.maxSpeed = P.RunSpeed;          // Buddy Set Speed, on entering
+  else if (subState === "Walk") buddy.maxSpeed = P.WalkSpeed;
+  else if (state === "StepAside") buddy.maxSpeed = P.StepAsideSpeed;
+  if (state === "Beside" && before !== "Beside") {                                           // Walk Beside starts
+    const dir = leaderDir(), rel = sub(buddy.p, leader.p);
+    buddy.side = dir.x * rel.y - dir.y * rel.x >= 0 ? 1 : -1; buddy.repath = 0; buddy.path = null;
+    buddy.sdir = dir; buddy.sideBlocked = 0;
+  }
+  const after = state + (subState ? "/" + subState : "");
+  if (after !== before) log(`${before || "—"} → ${after}${why ? "   (" + why + ")" : ""}`);
+}
+
+/** Beside's enter conditions: you are walking and Buddy is close enough. */
+function besideCanEnter(f) { return ON.beside && f.leaderSpeed > P.BesideMinSpeed && f.distance < P.BesideEnterDistance; }
+
+/** Your walking direction: velocity, or your facing when standing. */
+function leaderDir() { return len(leader.v) > 1e-6 ? norm(leader.v) : V(Math.cos(leader.yaw), Math.sin(leader.yaw)); }
+
+/**
+ * Walk Beside's slot: at your side, along your direction smoothed over DirectionSmoothTime. Her side
+ * has to stay blocked for SideSwitchDelay (0.3 s) before she changes to the other one, or goes
+ * behind you when there is room on neither.
+ */
+function besideSlot(dt) {
+  const raw = leaderDir(), a = P.DirectionSmoothTime > 1e-4 ? Math.min(1, dt / P.DirectionSmoothTime) : 1;
+  buddy.sdir = buddy.sdir ? norm(add(buddy.sdir, mul(sub(raw, buddy.sdir), a))) : raw;
+  if (len(buddy.sdir) < 1e-6) buddy.sdir = raw;
+  const dir = buddy.sdir, n = V(-dir.y, dir.x);
+  const sideSlot = s => add(add(leader.p, mul(n, s * P.SideDistance)), mul(dir, P.LeadDistance));
+  const own = sideSlot(buddy.side);
+  if (lineClear(leader.p, own)) { buddy.sideBlocked = 0; return own; }
+  buddy.sideBlocked += dt;
+  if (buddy.sideBlocked < 0.3) return own;
+  const other = sideSlot(-buddy.side);
+  if (lineClear(leader.p, other)) { buddy.side = -buddy.side; buddy.sideBlocked = 0; return other; }
+  return sub(leader.p, mul(dir, P.BehindDistance));
+}
+
+/** Root tries its children in order: StepAside, Beside, Follow, Idle - the first whose conditions pass. */
+function selectFromRoot(why) {
+  const f = facts();
+  if (ON.aside && inLeaderPath()) setState("StepAside", "", why);
+  else if (besideCanEnter(f)) setState("Beside", "", why);
+  else if (ON.follow && f.hasLeader && f.distance > P.FollowStart) setState("Follow", f.distance > P.RunDistance ? "Run" : "Walk", why);
+  else setState("Idle", "", why);
+}
+
+function simulateBuddy(dt) {
+  const f = facts();
+
+  // Transitions, from the leaf up and in order: the first that passes wins.
+  if (st.state === "Follow") {
+    if (!ON.follow) selectFromRoot("Follow apagado");
+    else if (st.sub === "Run" && f.distance < P.RunStopDistance) setState("Follow", "Walk", "más cerca que «deja de correr»");
+    else if (st.sub === "Walk" && f.distance > P.RunDistance) setState("Follow", "Run", "más lejos que «corre a más de»");
+    else if (ON.aside && inLeaderPath()) setState("StepAside", "", "en tu camino");
+    else if (besideCanEnter(f)) setState("Beside", "", "andas y está cerca");
+  } else if (st.state === "Idle") {
+    if (ON.follow && f.distance > P.FollowStart) selectFromRoot("más lejos que «empieza a seguir»");
+    else if (ON.aside && inLeaderPath()) setState("StepAside", "", "en tu camino");
+    else if (besideCanEnter(f)) setState("Beside", "", "echas a andar");
+  } else if (st.state === "StepAside" && !ON.aside) {
+    selectFromRoot("No te corta el paso apagado");
+  } else if (st.state === "Beside") {
+    if (!ON.beside) selectFromRoot("Anda a tu lado apagado");
+    else if (f.leaderSpeed < P.BesideStopSpeed) selectFromRoot("te has parado");
+    else if (f.distance > P.BesideLeaveDistance) selectFromRoot("se ha quedado atrás");
+    else if (ON.aside && inLeaderPath()) setState("StepAside", "", "en tu camino");
+  }
+
+  // Tasks: Move To on Follow, towards you, tracking you as you move; Step Aside to its spot.
+  let want = V(0, 0), steer = null;
+  if (st.state === "Beside") {
+    // Walk Beside: your velocity plus a gentle pull towards the slot (CatchUpGain x gap, at most
+    // MaxSpeedBonus). Clear way: movement input, so it accelerates; a wall between: path following.
+    let slot = besideSlot(dt);
+    // Changing sides goes behind you: while still on the other side (more than 30 cm over), she
+    // heads for a point behind you first instead of brushing your back.
+    { const dir = buddy.sdir, rel = sub(buddy.p, leader.p);
+      if ((dir.x * rel.y - dir.y * rel.x) * buddy.side < -30) slot = sub(leader.p, mul(dir, Math.max(P.PersonalSpace + 40, 0.75 * P.BehindDistance))); }
+    buddy.slot = slot;
+    const gap = sub(slot, buddy.p), pull = mul(gap, P.CatchUpGain);
+    let desired = add(leader.v, len(pull) > P.MaxSpeedBonus ? mul(norm(pull), P.MaxSpeedBonus) : pull);
+    // A wall between her and the slot: the navmesh gives the waypoints, she still steers herself.
+    if (lineClear(buddy.p, slot)) buddy.path = null;
+    else {
+      buddy.repath -= dt;
+      if (buddy.repath <= 0 || !buddy.path) { buddy.path = findPath(buddy.p, slot); buddy.repath = 0.25; }
+      if (buddy.path) {
+        while (buddy.path.length > 1 && dist(buddy.p, buddy.path[0]) < 30) buddy.path.shift();
+        desired = mul(norm(sub(buddy.path[0], buddy.p)), Math.max(80, f.leaderSpeed + P.MaxSpeedBonus));
+      }
+    }
+    // Personal space: inside it, a push away from you (4 cm/s per cm), so she goes round you, not through.
+    const away = sub(buddy.p, leader.p), awayD = len(away);
+    if (P.PersonalSpace > 0 && awayD < P.PersonalSpace && awayD > 1) desired = add(desired, mul(away, (P.PersonalSpace - awayD) * 4 / awayD));
+    steer = desired;
+  } else if (st.state === "StepAside") {
+    buddy.asideTime += dt;
+    if (!buddy.spot || !buddy.path) selectFromRoot("Step Aside: no hay sitio a ningún lado");
+    else if (dist(buddy.p, buddy.spot) <= 30 || buddy.asideTime >= 3) { buddy.path = null; selectFromRoot("apartado"); }
+    else {
+      while (buddy.path.length > 1 && dist(buddy.p, buddy.path[0]) < 30) buddy.path.shift();
+      // Steers itself there, easing off near the spot so it arrives instead of sliding past (v² = 2·900·d).
+      steer = mul(norm(sub(buddy.path[0], buddy.p)), Math.min(buddy.maxSpeed, Math.sqrt(2 * 900 * dist(buddy.p, buddy.spot))));
+    }
+  } else if (st.state === "Follow") {
+    if (f.distance <= P.StopDistance) {
+      buddy.path = null;
+      selectFromRoot("Move To llegó");                          // Follow completed → Root
+    } else {
+      buddy.repath -= dt;
+      if (!buddy.path || buddy.repath <= 0) { buddy.path = findPath(buddy.p, leader.p); buddy.repath = 0.25; }
+      if (!buddy.path) selectFromRoot("Move To sin camino");
+      else {
+        while (buddy.path.length > 1 && dist(buddy.p, buddy.path[0]) < 15) buddy.path.shift();
+        if (buddy.path.length) want = mul(norm(sub(buddy.path[0], buddy.p)), buddy.maxSpeed);
+      }
+    }
+  }
+
+  // CharacterMovement for an AI move request: straight to the requested speed (no acceleration,
+  // the engine default for path following), braking at 2048 cm/s² once the move stops.
+  // Every move accelerates and brakes at 2048 cm/s² (CharacterMovement MaxAcceleration): movement
+  // input on a clear way, and path following too, as Buddy sets bRequestedMoveUseAcceleration.
+  const target = steer || (len(want) > 0 ? want : null);
+  if (target) { const dv = sub(target, buddy.v), m = 2048 * dt; buddy.v = len(dv) > m ? add(buddy.v, mul(norm(dv), m)) : target; }
+  else { const s = len(buddy.v); buddy.v = s > 900 * dt ? mul(norm(buddy.v), s - 900 * dt) : V(0, 0); }   // Buddy brakes at 900 cm/s²
+  buddy.p = add(buddy.p, mul(buddy.v, dt));
+  // Capsules block each other; the one moving into the other gets stopped.
+  const d = dist(buddy.p, leader.p);
+  if (d < BODY * 2 && d > 1e-6) buddy.p = add(leader.p, mul(norm(sub(buddy.p, leader.p)), BODY * 2));
+  collide(buddy.p, BODY);
+  // Orient rotation to movement at 360°/s (CharacterMovement's default RotationRate).
+  if (len(buddy.v) > 5) {
+    const target = Math.atan2(buddy.v.y, buddy.v.x);
+    const delta = ((target - buddy.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+    buddy.yaw += clamp(delta, -Math.PI * 2 * dt, Math.PI * 2 * dt);
+  }
+}
+
+/* --------------------------------------------------------------------------------- drawing */
+const map = document.getElementById("map"), mctx = map.getContext("2d");
+const tl = document.getElementById("timeline"), tctx = tl.getContext("2d");
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+let view = { s: 1, ox: 0, oy: 0 };
+function fitView() {
+  const s = Math.min(map.width / (WORLD.x1 - WORLD.x0), map.height / (WORLD.y1 - WORLD.y0));
+  view = { s, ox: (map.width - (WORLD.x1 - WORLD.x0) * s) / 2 - WORLD.x0 * s, oy: (map.height - (WORLD.y1 - WORLD.y0) * s) / 2 - WORLD.y0 * s };
+}
+const sx = x => x * view.s + view.ox, sy = y => y * view.s + view.oy;
+
+function ring(p, r, color, dash) {
+  mctx.beginPath(); mctx.setLineDash(dash || []); mctx.strokeStyle = color; mctx.lineWidth = 1.5;
+  mctx.arc(sx(p.x), sy(p.y), r * view.s, 0, Math.PI * 2); mctx.stroke(); mctx.setLineDash([]);
+}
+
+function body(p, yaw, color) {
+  mctx.beginPath(); mctx.fillStyle = color; mctx.arc(sx(p.x), sy(p.y), BODY * view.s, 0, Math.PI * 2); mctx.fill();
+  mctx.beginPath(); mctx.strokeStyle = css("--surface"); mctx.lineWidth = 2;
+  mctx.moveTo(sx(p.x), sy(p.y)); mctx.lineTo(sx(p.x + Math.cos(yaw) * BODY), sy(p.y + Math.sin(yaw) * BODY)); mctx.stroke();
+}
+
+function drawMap() {
+  mctx.fillStyle = css("--surface"); mctx.fillRect(0, 0, map.width, map.height);
+  mctx.strokeStyle = css("--grid"); mctx.lineWidth = 1;
+  for (let x = Math.ceil(WORLD.x0 / 100) * 100; x <= WORLD.x1; x += 100) { mctx.beginPath(); mctx.moveTo(sx(x), sy(WORLD.y0)); mctx.lineTo(sx(x), sy(WORLD.y1)); mctx.stroke(); }
+  for (let y = Math.ceil(WORLD.y0 / 100) * 100; y <= WORLD.y1; y += 100) { mctx.beginPath(); mctx.moveTo(sx(WORLD.x0), sy(y)); mctx.lineTo(sx(WORLD.x1), sy(y)); mctx.stroke(); }
+  mctx.fillStyle = css("--wall");
+  for (const b of WALLS) mctx.fillRect(sx(b.x), sy(b.y), b.w * view.s, b.h * view.s);
+  mctx.fillStyle = css("--muted");
+  for (const f of MAP.finds) { mctx.beginPath(); mctx.arc(sx(f[0]), sy(f[1]), 4, 0, Math.PI * 2); mctx.fill(); }
+
+  if (ON.follow) {          // step 1's distances, around you
+    ring(leader.p, P.StopDistance, css("--good"));
+    ring(leader.p, P.FollowStart, css("--walk"), [6, 6]);
+    ring(leader.p, P.RunDistance, css("--run"), [2, 6]);
+  }
+  if (ON.aside && len(leader.v) > P.MinLeaderSpeed) {       // step 2's corridor ahead of you
+    const dir = norm(leader.v), n = V(-dir.y, dir.x), reach = Math.max(P.MinLookAhead, len(leader.v) * P.LookAheadTime);
+    const c = [add(leader.p, mul(n, P.PathHalfWidth)), add(add(leader.p, mul(dir, reach)), mul(n, P.PathHalfWidth)),
+               add(add(leader.p, mul(dir, reach)), mul(n, -P.PathHalfWidth)), add(leader.p, mul(n, -P.PathHalfWidth))];
+    mctx.beginPath(); mctx.moveTo(sx(c[0].x), sy(c[0].y)); for (const q of c.slice(1)) mctx.lineTo(sx(q.x), sy(q.y)); mctx.closePath();
+    mctx.globalAlpha = 0.18; mctx.fillStyle = css("--aside"); mctx.fill(); mctx.globalAlpha = 1;
+  }
+  if (st.state === "StepAside" && buddy.spot) {
+    mctx.strokeStyle = css("--aside"); mctx.lineWidth = 2; mctx.beginPath(); mctx.arc(sx(buddy.spot.x), sy(buddy.spot.y), 8, 0, Math.PI * 2); mctx.stroke();
+  }
+  if (st.state === "Beside" && buddy.slot) {
+    mctx.strokeStyle = css("--beside"); mctx.lineWidth = 2; mctx.beginPath(); mctx.arc(sx(buddy.slot.x), sy(buddy.slot.y), 7, 0, Math.PI * 2); mctx.stroke();
+  }
+  if (buddy.path && (st.state === "Follow" || st.state === "StepAside" || st.state === "Beside")) {
+    mctx.beginPath(); mctx.setLineDash([4, 6]); mctx.strokeStyle = css("--buddy"); mctx.lineWidth = 1.5;
+    mctx.moveTo(sx(buddy.p.x), sy(buddy.p.y)); for (const q of buddy.path) mctx.lineTo(sx(q.x), sy(q.y)); mctx.stroke(); mctx.setLineDash([]);
+  }
+  if (leader.goal && !autoBox.checked) {
+    mctx.strokeStyle = css("--leader"); mctx.lineWidth = 2; mctx.beginPath(); mctx.arc(sx(leader.goal.x), sy(leader.goal.y), 6, 0, Math.PI * 2); mctx.stroke();
+  }
+  body(leader.p, leader.yaw, css("--leader"));
+  body(buddy.p, buddy.yaw, css("--buddy"));
+  mctx.fillStyle = css("--ink"); mctx.font = `500 18px ${css("--font-data") || "monospace"}`;
+  mctx.fillText(st.state + (st.sub ? "/" + st.sub : ""), sx(buddy.p.x) + 22, sy(buddy.p.y) - 22);
+}
+
+function drawTimeline() {
+  const W = tl.width, H = tl.height, span = 30;
+  tctx.fillStyle = css("--surface"); tctx.fillRect(0, 0, W, H);
+  const t0 = simTime - span, x = t => (t - t0) / span * W;
+  const colour = s => s === "Idle" ? css("--idle") : s === "Follow/Run" ? css("--run") : s === "StepAside" ? css("--aside") : s === "Beside" ? css("--beside") : css("--walk");
+  for (let i = 1; i < history.length; i++) {
+    const a = history[i - 1], b = history[i];
+    if (b.t < t0) continue;
+    tctx.fillStyle = colour(a.state); tctx.fillRect(x(a.t), 0, Math.max(1, x(b.t) - x(a.t)), 22);
+  }
+  const maxD = Math.max(P.RunDistance * 1.3, 600), y = d => 30 + (H - 36) * (1 - Math.min(d, maxD) / maxD);
+  tctx.lineWidth = 1; tctx.setLineDash([4, 4]);
+  for (const [d, c] of [[P.StopDistance, "--good"], [P.FollowStart, "--walk"], [P.RunDistance, "--run"]]) {
+    tctx.strokeStyle = css(c); tctx.beginPath(); tctx.moveTo(0, y(d)); tctx.lineTo(W, y(d)); tctx.stroke();
+  }
+  tctx.setLineDash([]); tctx.strokeStyle = css("--ink"); tctx.lineWidth = 2; tctx.beginPath();
+  let started = false;
+  for (const h of history) { if (h.t < t0) continue; if (!started) { tctx.moveTo(x(h.t), y(h.dist)); started = true; } else tctx.lineTo(x(h.t), y(h.dist)); }
+  tctx.stroke();
+}
+
+function readouts() {
+  const f = facts();
+  document.getElementById("rState").textContent = st.state + (st.sub ? "/" + st.sub : "");
+  document.getElementById("rDist").textContent = `${Math.round(f.distance)} cm`;
+  document.getElementById("rSpeed").textContent = `${Math.round(len(buddy.v))} cm/s`;
+  document.getElementById("rLeader").textContent = `${Math.round(f.leaderSpeed)} cm/s`;
+}
+
+/* ------------------------------------------------------------------------------- main loop */
+let last = performance.now();
+function frame(now) {
+  const elapsed = Math.min(0.1, (now - last) / 1000); last = now;
+  if (running && elapsed > 0) {
+    const steps = Math.max(1, Math.ceil(elapsed * 120));
+    for (let i = 0; i < steps; i++) { const dt = elapsed / steps; simTime += dt; stepLeader(dt); simulateBuddy(dt); }
+    history.push({ t: simTime, state: st.state + (st.sub ? "/" + st.sub : ""), dist: dist(buddy.p, leader.p) });
+    while (history.length && history[0].t < simTime - 32) history.shift();
+  }
+  drawMap(); drawTimeline(); readouts();
+  requestAnimationFrame(frame);
+}
+
+/* ---------------------------------------------------------------------------- steps panel */
+const targetText = t => `${t[0]} · ${t[1]}[${t[2]}].${t[3]}`;
+
+function renderSteps() {
+  const root = document.getElementById("steps"); root.innerHTML = "";
+  for (const s of STEPS) {
+    const card = document.createElement("section");
+    card.className = "card step" + (ON[s.id] ? "" : " off");
+    card.setAttribute("aria-label", `Apartado ${s.n}: ${s.title}`);
+    card.innerHTML = `<div class="step-head"><span class="step-num">${s.n}</span><h2>${s.title}</h2>
+      <label class="switch" title="Encender o apagar ${s.title} (estado ${s.state})"><input type="checkbox" ${ON[s.id] ? "checked" : ""} aria-label="Encender ${s.title}"><span></span></label></div>
+      <p class="desc">${s.desc}</p><pre class="tree">${s.tree.join("\n")}</pre><div class="warns"></div>`;
+    card.querySelector(".switch input").addEventListener("change", e => {
+      ON[s.id] = e.target.checked; card.classList.toggle("off", !ON[s.id]); save();
+      log(`${s.title} ${ON[s.id] ? "encendido" : "apagado"}`);
+    });
+    for (const v of s.vars) {
+      const row = document.createElement("div"); row.className = "var";
+      const id = "v_" + v.k;
+      row.innerHTML = `<div class="var-top"><label for="${id}">${v.label}</label>
+        <input type="number" min="${v.min}" max="${v.max}" step="${v.step}" value="${P[v.k]}" aria-label="${v.label} (número)">
+        <span class="unit">${v.unit}</span></div>
+        <input type="range" id="${id}" min="${v.min}" max="${v.max}" step="${v.step}" value="${P[v.k]}">
+        <div class="help">${v.help}</div><div class="targets">→ ${v.targets.map(targetText).join("<br>→ ")}</div>`;
+      const range = row.querySelector("input[type=range]"), num = row.querySelector("input[type=number]");
+      const set = val => {
+        const x = clamp(+val, v.min, v.max); if (!Number.isFinite(x)) return;
+        P[v.k] = x; range.value = x; num.value = x; save(); renderWarnings(card, s);
+      };
+      range.addEventListener("input", e => set(e.target.value));
+      num.addEventListener("change", e => set(e.target.value));
+      card.appendChild(row);
+    }
+    root.appendChild(card);
+    renderWarnings(card, s);
+  }
+}
+function renderWarnings(card, s) {
+  card.querySelector(".warns").innerHTML = (s.check ? s.check(P) : []).map(w => `<div class="warn">⚠ ${w}</div>`).join("");
+}
+
+/* ------------------------------------------------------------------------- push to Unreal */
+function buildConfig() {
+  const states = {}, nodes = [], transitions = [];
+  for (const s of STEPS) {
+    states[s.state] = !!ON[s.id];
+    for (const t of s.transitions || []) transitions.push({ state: t[0], index: t[1], enabled: !!ON[s.id] });
+    for (const f of s.fixed) nodes.push({ state: f[0], kind: f[1], index: f[2], prop: f[3], value: f[4] });
+    for (const v of s.vars) for (const t of v.targets)
+      nodes.push({ state: t[0], kind: t[1], index: t[2], prop: t[3], value: String(P[v.k]) });
+  }
+  return { tree: TREE, states, transitions, nodes };
+}
+
+async function push() {
+  const out = document.getElementById("pushOut");
+  const host = document.getElementById("host").value.trim().replace(/\/+$/, "");
+  out.className = ""; out.textContent = "Enviando…";
+  try {
+    const res = await fetch(host + "/remote/object/call", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        objectPath: "/Script/Multiplayer_GASEditor.Default__ViperStateTreeEditLibrary",
+        functionName: "PushStateTreeConfig",
+        parameters: { ConfigJson: JSON.stringify(buildConfig()) },
+      }),
+    });
+    const text = await res.text();
+    let report = text;
+    try { const j = JSON.parse(text); report = j.ReturnValue ?? j.returnValue ?? text; } catch (e) { /* not JSON */ }
+    const failed = !res.ok || /ERROR/.test(report);
+    out.className = failed ? "err" : "ok";
+    out.textContent = (res.ok ? "" : `HTTP ${res.status}\n`) + report;
+  } catch (e) {
+    out.className = "err";
+    out.textContent = `No responde ningún editor en ${host}. ¿Está abierto y se ejecutó WebControl.StartServer?`;
+  }
+}
+
+/* ----------------------------------------------------------------------------------- wiring */
+document.getElementById("play").addEventListener("click", e => { running = !running; e.target.textContent = running ? "Pausa" : "Seguir"; });
+document.getElementById("reset").addEventListener("click", reset);
+document.getElementById("push").addEventListener("click", push);
+document.getElementById("copy").addEventListener("click", async () => {
+  const text = JSON.stringify(buildConfig(), null, 2);
+  try { await navigator.clipboard.writeText(text); document.getElementById("pushOut").textContent = "JSON copiado:\n" + text; }
+  catch (e) { document.getElementById("pushOut").textContent = text; }
+});
+document.getElementById("theme").addEventListener("click", () => {
+  const dark = document.documentElement.dataset.theme
+    ? document.documentElement.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  document.documentElement.dataset.theme = dark ? "light" : "dark";
+});
+addEventListener("keydown", e => {
+  if (e.target.matches && e.target.matches("input, select, textarea")) return;
+  keys[e.key.toLowerCase()] = true; keys.shift = e.shiftKey;
+  if (e.key.startsWith("Arrow")) e.preventDefault();
+});
+addEventListener("keyup", e => { keys[e.key.toLowerCase()] = false; keys.shift = e.shiftKey; });
+map.addEventListener("pointerdown", e => {
+  const r = map.getBoundingClientRect();
+  const px = (e.clientX - r.left) * map.width / r.width, py = (e.clientY - r.top) * map.height / r.height;
+  autoBox.checked = false;
+  leader.goal = V((px - view.ox) / view.s, (py - view.oy) / view.s); leader.path = null; leader.pathFor = null;
+});
+
+fitView(); renderSteps(); reset(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>

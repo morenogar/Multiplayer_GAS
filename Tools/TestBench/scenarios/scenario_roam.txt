@@ -1,4 +1,5 @@
 Viper.Companion.Debug 1
+Viper.Companion.Csv 1
 Viper.Companion.DebugInterval 1.0
 ViperPlayAs ai
 ViperAfter 55 ViperPilotGoTo|BP_Companion
